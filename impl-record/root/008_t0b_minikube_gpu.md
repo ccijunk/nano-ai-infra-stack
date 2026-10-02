@@ -1,4 +1,4 @@
-# 007 · T0b minikube + GPU 透传 + time-slicing
+# 008 · T0b minikube + GPU 透传 + time-slicing
 
 - **日期**: 2026-10-02
 - **类型**: IMPLEMENT

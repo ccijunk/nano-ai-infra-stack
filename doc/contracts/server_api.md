@@ -1,14 +1,15 @@
 # C2 · server 契约（OpenAI 兼容 API + /metrics）
 
-状态：T1a 冻结（DESIGN 2026-10-02，VERIFY 通过后生效）｜实现方：T3（nano-vllm）、T4（mini-sglang）｜消费者：T5（网关/autoscaler）、demos/ 压测
-参照对齐：OpenAI API v1（completions 子集）；指标命名自定 `nano_*` 前缀（生产 AIBrix 消费 vllm/sglang 的 Prometheus 指标，同构思路）。
+状态：T1a 冻结（DESIGN 2026-10-02；v1.1 按 OpenAI 协议审查修订，T3/T4 实现前生效）｜实现方：T3（nano-vllm）、T4（mini-sglang）｜消费者：T5（网关/autoscaler）、demos/ 压测
+参照对齐：OpenAI API v1（completions 子集）；字段默认值以生产实现为证据锚点——repos/vllm `vllm/entrypoints/openai/completion/protocol.py:61,64,281-282`（max_tokens=16、seed、temperature/top_p→1.0）、`vllm/entrypoints/serve/engine/protocol.py:79-83`（ErrorInfo: message/type/param/code）。
+指标命名自定 `nano_*` 前缀（生产 AIBrix 消费 vllm/sglang 的 Prometheus 指标，同构思路）。
 
 ## 端点
 
 | 方法/路径 | 语义 |
 |---|---|
 | `POST /v1/completions` | 补全生成（见请求/响应） |
-| `GET /v1/models` | 模型列表（id = config.json 的 model_name） |
+| `GET /v1/models` | 模型列表（见响应 schema） |
 | `GET /health` | 200 `{"status":"ok"}`；就绪判定由实现方定义 |
 | `GET /metrics` | Prometheus text format 0.0.4 |
 
@@ -20,10 +21,10 @@
 
 ```json
 {
-  "model": "nano-model",            // 必填；不匹配 → 404
+  "model": "nano-model",            // 必填；不匹配 → 404 code="model_not_found"
   "prompt": "abc",                  // 必填；string
-  "max_tokens": 16,                 // 可选；int 1..256，默认 16
-  "temperature": 0.0,               // 可选；0..2，默认 0（0=greedy）
+  "max_tokens": 16,                 // 可选；int 1..256（nano 上限，见差异点），默认 16
+  "temperature": 1.0,               // 可选；0..2，默认 1.0（对齐 OpenAI；greedy 显式传 0）
   "top_p": 1.0,                     // 可选；0..1，默认 1.0
   "seed": 42                        // 可选；int；同 seed 同输出 = 跨引擎一致性验证依据
 }
@@ -40,18 +41,36 @@
 }
 ```
 
-错误响应（所有非 2xx 同构，OpenAI 风格）：
+## GET /v1/models
+
+响应 200（OpenAI list 约定）：
 
 ```json
-{"error": {"message": "...", "type": "invalid_request_error", "code": null}}
+{
+  "object": "list",
+  "data": [{"id": "nano-model", "object": "model", "created": 1234567890, "owned_by": "nano-ai-infra-stack"}]
+}
 ```
 
-| 状态码 | 场景 |
-|---|---|
-| 400 | 字段缺失/超界/类型错 |
-| 404 | model 不匹配 |
-| 422 | prompt 编码后超 max_position_embeddings |
-| 503 | 引擎过载（排队超限）——T5 autoscaler 依此触发扩容的信号之一 |
+错误响应（所有非 2xx 同构，OpenAI 风格；param 可空）：
+
+```json
+{"error": {"message": "...", "type": "invalid_request_error", "param": null, "code": "model_not_found"}}
+```
+
+| 状态码 | 场景 | code |
+|---|---|---|
+| 400 | 字段缺失/超界/类型错 | null |
+| 404 | model 不匹配 | "model_not_found" |
+| 422 | prompt 编码后超 max_position_embeddings | "context_length_exceeded" |
+| 503 | 引擎过载（排队超限）——T5 autoscaler 依此触发扩容的信号之一 | "engine_overloaded" |
+
+## 与 OpenAI 协议的差异点（显式声明，非遗漏）
+
+1. **字段子集**：排除 stream/echo/logprobs/stop/n/suffix/logit_bias/best_of/chat——教学契约保持最小；`top_k` 不收（非 OpenAI 字段，是 vllm 扩展）。
+2. **max_tokens 上限 256**：nano 尺度保护（OpenAI 无此硬上限）。
+3. **503/422 语义**：OpenAI 未定义 queue 上限语义；此处显式化为 autoscaler 信号。
+4. 其余（字段名、默认值、响应包络、错误体结构、finish_reason 枚举）与 OpenAI/vllm 实现一致。
 
 ## GET /metrics（schema）
 
@@ -76,3 +95,4 @@ C2 属 root 线写域；改本文件 = root 线 Topic（升版本、通知 T3/T4
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | 1 | 2026-10-02 | 初版（T1a DESIGN） |
+| 1.1 | 2026-10-02 | OpenAI 协议审查：temperature 默认 1.0、错误体补 param、404/422/503 显式 code、补 /v1/models 响应 schema、新增差异点声明（root/010） |

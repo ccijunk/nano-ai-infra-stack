@@ -1,4 +1,4 @@
-# 008 · T1a IMPLEMENT + VERIFY——核心切片全过 V1–V11
+# 009 · T1a IMPLEMENT + VERIFY——核心切片全过 V1–V11
 
 日期：2026-10-02
 
