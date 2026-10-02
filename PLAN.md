@@ -1,6 +1,6 @@
 # nano-ai-infra-stack · Nano AI Infra 全栈计划
 
-> 状态：T0 仓库落地已完成（2026-10-02，impl-record/001：三 fork 接线 + clone 还原验证）；T0 剩 minikube 工具链，T1–T6 未开始。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度。
+> 状态：T0 仓库落地已完成（2026-10-02，impl-record/root/001：三 fork 接线 + clone 还原验证）；T0 剩 minikube 工具链，T1–T6 未开始。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根，四线并行（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。
 
 ## 目标
 
@@ -17,7 +17,7 @@ nano-deepspeed (训练) → nano_model (权重) → nano-vllm / mini-sglang (推
 
 ## 进度甘特图（依赖 DAG）
 
-> 天数 = 计划节奏跨度（跟踪用，非承诺）。**并行分支 = 技术就绪**（T1a 契约冻结后 T1 变体/训练/引擎/平台四线只依赖契约，可交错推进）；执行仍遵守「一次只推进一个 Topic」（project-loop）。真串行边仅三条：T1a→全部（C1/C2/C3 契约冻结）、T0b→T2/T5/T6（minikube 交付形态）、全部镜像→T6。GitHub 渲染 mermaid。
+> 天数 = 计划节奏跨度（跟踪用，非承诺）。**并行分支 = 技术就绪**（T1a 契约冻结后四线只依赖契约）——**线 = 甘特图 section，一 agent 一线，记录按线分目录**（root/005 协议）；执行纪律 = 线内一次一个 Topic。真串行边仅三条：T1a→全部（C1/C2/C3 契约冻结）、T0b→T2/T5/T6（minikube 交付形态）、全部镜像→T6。GitHub 渲染 mermaid。
 
 ```mermaid
 gantt
@@ -79,7 +79,7 @@ training-ai-infra/                     # harness（本仓库）
     ├── doc/
     │   ├── overview.md                # 全景图：数据流 + 各层职责边界
     │   └── topics/                    # 每 Topic 设计文档（DESIGN 阶段产物）
-    ├── impl-record/                   # 构建记录（编号递增，只增不改）
+    ├── impl-record/                   # 构建记录·按线分目录（root/train/variants/engine/platform，线内编号递增，只增不改；root/005）
     ├── nano-model/                    # T1 · folder（src layout：src/nano_model/，import 名硬约束下划线）
     ├── nano-deepspeed/                # T2 · submodule ← ccijunk/nano-deepspeed【默认 fork，可改 folder】
     ├── nano-vllm/                     # T3 · submodule ← ccijunk/nano-vllm
@@ -94,7 +94,7 @@ training-ai-infra/                     # harness（本仓库）
 ## Topics（按依赖顺序，每次一个）
 
 ### T0 · 环境准备 — 仓库落地 + minikube 工具链（T2/T5 共享前置）
-- **仓库落地（✅ 已完成 2026-10-02，impl-record/001）**：GitHub fork 上游到 ccijunk（GeeeekExplorer/nano-vllm、zv1131860787/nano-deepspeed、sgl-project/mini-sglang）→ 创建 ccijunk/nano-ai-infra-stack → 本 PLAN 与目录骨架迁入 → harness `git submodule add` 接线 → 每个 fork：origin = 你的 fork，upstream = 原仓库。
+- **仓库落地（✅ 已完成 2026-10-02，impl-record/root/001）**：GitHub fork 上游到 ccijunk（GeeeekExplorer/nano-vllm、zv1131860787/nano-deepspeed、sgl-project/mini-sglang）→ 创建 ccijunk/nano-ai-infra-stack → 本 PLAN 与目录骨架迁入 → harness `git submodule add` 接线 → 每个 fork：origin = 你的 fork，upstream = 原仓库。
 - 验证：✅ `git clone --recurse-submodules` 全链路可还原（2026-10-02 实测）；fork 可推 commit 随 T2/T3/T4 首次改造提交验证（作品集 commit 链起点）。
 - minikube（docker driver）+ kubectl + Helm 就绪；**GPU 透传（主线）**：宿主安装 nvidia-container-toolkit → `minikube start --gpus all` → 节点出现扩展资源 `nvidia.com/gpu: 4`（NVIDIA device plugin 机制——真实集群 GPU 调度的同一套模型，AI Infra 面试常客）；镜像构建流程（本地 build → `minikube image load`）；PersistentVolume 用于 checkpoint。
 - 验证：① GPU 测试 pod 内 `torch.cuda.is_available() == True`；② CPU 测试 pod 跑通 torch CPU 容器。
@@ -198,6 +198,6 @@ training-ai-infra/                     # harness（本仓库）
 
 project mode 纪律：**`.pi/skills/project-loop/SKILL.md` 为准**（已建 skill，AGENTS.md 规则 4 已接线）。摘要：
 
-1. 每 Topic 四步（一次一个 Topic）：**设计**（`doc/topics/{topic}.md`：接口 + 验证标准 + 源码映射，先行）→ **实现**（代码 + assert/pytest，nano-* 独立可运行）→ **跑通**（按 Topic 部署形态：本机 `uv run` 或 minikube；验证标准全过才算完）→ **记录+提交**（`impl-record/{n}_{topic}.md`，n = 最大编号 + 1，只记决策与意外；先记录后 commit，顺序不可反）。
+1. 每 Topic 四步（**线内一次一个 Topic，线间并行**——线 = 甘特图 section：root/train/variants/engine/platform，协议见 project-loop skill）：**设计**（`doc/topics/{topic}.md`：接口 + 验证标准 + 源码映射，先行）→ **实现**（代码 + assert/pytest，nano-* 独立可运行）→ **跑通**（按 Topic 部署形态：本机 `uv run` 或 minikube；验证标准全过才算完）→ **记录+提交**（`impl-record/{track}/{n}_{topic}.md`，n = 该线目录最大编号 + 1，只记决策与意外；先记录后 commit，顺序不可反）。PLAN.md = root 线写域；线 agent 在自家记录声明完成，集成方批量回写甘特图。
 2. 改动前先读该 Topic 设计文档。
 3. 讲解属教学行为，按需触发 training-loop——支线工具，随时插拔，不占主循环。
