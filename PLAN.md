@@ -15,37 +15,38 @@ nano-deepspeed (训练) → nano_model (权重) → nano-vllm / mini-sglang (推
 即 AI Infra 的生命周期：**train → export → serve → route → observe**。
 每层只保留核心机制，砍掉工程外围，但机制必须忠实于真实系统（可映射到 harness `repos/` 生产参照与 fork 基座源码）。
 
-## 进度甘特图
+## 进度甘特图（依赖 DAG）
 
-> 天数 = 计划节奏跨度（跟踪用，非承诺）；依赖关系是硬约束，跨度随实际推进修正。GitHub 渲染 mermaid。
+> 天数 = 计划节奏跨度（跟踪用，非承诺）。**并行分支 = 技术就绪**（T1a 契约冻结后 T1 变体/训练/引擎/平台四线只依赖契约，可交错推进）；执行仍遵守「一次只推进一个 Topic」（project-loop）。真串行边仅三条：T1a→全部（C1/C2/C3 契约冻结）、T0b→T2/T5/T6（minikube 交付形态）、全部镜像→T6。GitHub 渲染 mermaid。
 
 ```mermaid
 gantt
-    title nano-ai-infra-stack 全栈进度
+    title nano-ai-infra-stack 全栈进度（契约冻结后四线并行）
     dateFormat  YYYY-MM-DD
     axisFormat  %m-%d
 
-    section T0 环境
+    section 契约根（串行）
     仓库落地（fork+submodule+还原验证）  :done, t0a, 2026-10-02, 1d
+    T1a 核心切片+冻结 C1/C3              :t1a, after t0a, 5d
+    冻结 C2 server 契约                  :crit, c, after t1a, 1d
+
+    section 训练线
     minikube+GPU透传+time-slicing        :t0b, after t0a, 4d
+    T2 nano-deepspeed（C1+T0b）          :t2, after c, 7d
 
-    section T1 nano_model
-    T1a 核心切片（GQA+registry骨架）     :t1a, after t0b, 5d
-    T1b MLA                              :t1b, after t1a, 3d
-    T1c SWA+CSA2                         :t1c, after t1b, 3d
-    T1d KDA                              :t1d, after t1c, 3d
-    T1e MoE-FFN+双执行策略收口           :t1e, after t1d, 4d
+    section T1 变体线
+    T1b MLA（C3）                        :t1b, after c, 3d
+    T1c SWA+CSA2（C3）                   :t1c, after c, 3d
+    T1d KDA（C3）                        :t1d, after c, 3d
+    T1e MoE-FFN+执行策略收口（C3）       :t1e, after c, 4d
 
-    section T2 训练
-    nano-deepspeed（TP/ZeRO+K8s Job）    :t2, after t1e, 7d
+    section 引擎线
+    T3 nano-vllm（C1+C2+C3）             :t3, after c, 7d
+    T4 mini-sglang（C1+C2，VERIFY 需 T3）:t4, after c, 5d
 
-    section T3/T4 推理引擎
-    nano-vllm（适配+server+/metrics）    :t3, after t2, 7d
-    mini-sglang（契约对齐）              :t4, after t3, 5d
-
-    section T5/T6 平台
-    nano-aibrix（gateway+autoscaler）    :t5, after t4, 7d
-    end-to-end 编排（deploy/+demos/）    :t6, after t5, 5d
+    section 平台线
+    T5 nano-aibrix（C2，mock engine 起步）:t5, after c, 7d
+    T6 端到端编排（需全部镜像）          :t6, after t5, 5d
 
     section 里程碑
     端到端 train→serve 首通             :milestone, m1, after t2, 0d
@@ -102,7 +103,7 @@ training-ai-infra/                     # harness（本仓库）
 
 ### T1 · nano_model — nano 模型（垂直切片：T1a 先跑通端到端，变体逐个挂 registry）
 
-- **T1a · 核心切片（先做，T2 的启动条件）**：decoder-only transformer（RMSNorm、RoPE、SwiGLU、GQA）+ char-level tokenizer + safetensors 保存/加载 + `AttentionLayer` / FFN registry 接口（注册项先只有 GQA / dense）。T1a 完成 T2 即可接——链路最早端到端跑通；后续变体逐个挂 registry，顺带检验接口真可插拔。
+- **T1a · 核心切片 + 契约冻结（全栈依赖根，唯一串行点）**：decoder-only transformer（RMSNorm、RoPE、SwiGLU、GQA）+ char-level tokenizer + safetensors 保存/加载 + `AttentionLayer` / FFN registry 接口（注册项先只有 GQA / dense）。**T1a 冻结三条契约**——其余 Topic 只依赖契约、不依赖彼此实现，技术并行：**C1** 权重契约（safetensors key/shape/dtype）；**C2** server 契约（OpenAI 兼容 API + /metrics schema，落 `doc/contracts/server_api.md`）；**C3** registry 接口（含每变体 KV 组织声明）。T1a 完成即链路最早端到端跑通；后续变体逐个挂 registry，顺带检验接口真可插拔。
 - **T1b · MLA**：nope/pe 双通道，absorb + materialize 双路径。
 - **T1c · SWA + CSA2**：lightning indexer 对 cmp_kv 打分选 top-k；K̃ = [ori_kv ‖ cmp_kv top-k] 单次 softmax。
 - **T1d · KDA / linear attention**：递归状态。
@@ -135,7 +136,7 @@ training-ai-infra/                     # harness（本仓库）
 
 ### T3 · nano-vllm（fork-and-modify）— 推理引擎 A
 - 基座：nano-vllm fork（上游自带 PagedAttention 式 block manager + continuous batching scheduler + greedy sampling + xxhash prefix caching + TP + CUDA graph，~1.2k 行）——读懂基座是改造前提。
-- 改造点：① 模型侧适配 T1 nano_model（safetensors 加载 + attention registry 的 KV 组织声明接入 block manager 分池）；② 加 OpenAI 兼容 FastAPI server（/v1/completions，上游无 server——差异点）；③ /metrics 暴露（prometheus_client，T5 消费）；④ Dockerfile（cu130 torch 引擎镜像，T5/T6 部署用）。
+- 改造点：① 模型侧适配 T1 nano_model（按 C1 加载 safetensors + 按 C3 的 KV 组织声明接入 block manager 分池）；② 实现 **C2 server 契约**（`doc/contracts/server_api.md`，T1a 冻结；OpenAI 兼容 FastAPI /v1/completions——上游无 server，差异点）；③ /metrics 按 C2 schema 暴露（prometheus_client，T5 消费）；④ Dockerfile（cu130 torch 引擎镜像，T5/T6 部署用）。
 - 关键点：block manager 按 T1 的 KV 组织声明分配——per-token（GQA）与 SWA 滑窗块走不同池（对齐 vLLM per-layer-type pool），MLA latent 与 KDA 状态矩阵作 stretch 观察。
 - 验证：batch greedy decode 与朴素逐 token 参考实现输出一致；并发吞吐 > 串行。
 - 源码映射：`repos/vllm` v1 scheduler / kv_cache_manager / block manager（生产对照）；基座 `nano-vllm/`（fork 本体）；FusedMoE / grouped GEMM（`repos/vllm` fused_moe 层，T1 MoE-FFN 的阅读映射——只读不实现）。
@@ -144,14 +145,14 @@ training-ai-infra/                     # harness（本仓库）
 
 ### T4 · mini-sglang（fork-and-modify）— 推理引擎 B
 - 基座：mini-sglang fork（上游自带 RadixCache + Chunked Prefill + Overlap Scheduling + TP，~5k 行，与 SGLang 架构同构）。
-- 改造点：server 契约与 T3 完全对齐（OpenAI API + /metrics）+ 适配 T1 nano_model 权重 + Dockerfile（引擎镜像）。
+- 改造点：实现同一 **C2 server 契约**（与 T3 无代码依赖——契约即对齐，两引擎可并行开发）+ 按 C1 适配 T1 nano_model 权重 + Dockerfile（引擎镜像）。跨引擎一致性验证（同权重同 seed 与 nano-vllm 输出一致）在 VERIFY 阶段做，需 T3 已完成。
 - 验证：shared-prefix 请求可观测地复用 radix 节点（打印命中）；同权重同 seed 下与 nano-vllm 输出一致。
 - 源码映射：`repos/sglang` radix_cache.py / scheduler.py（生产对照）；基座 `mini-sglang/`（fork 本体）。
 - 上游基座：**sgl-project/mini-sglang**（LMSYS 官方 nano 版；架构与 SGLang 同构；**风险**：其 JIT kernel 面向 Hopper，若 3050 Ti（SM86）不可运行，T4 退化为 folder 从零写——决策表已标）。
 
 ### T5 · nano-aibrix — 平台层（minikube K8s-native）
 - 部署形态：整栈跑在 minikube（docker driver，`--gpus all`）——nano-vllm / mini-sglang 引擎 = Deployment（**默认 GPU pod**：resource request `nvidia.com/gpu: 1`（T0 time-slicing replica），镜像自建 cu130 torch；CPU-only 镜像保留为对比项），gateway = Deployment + Service；T3/T4 代码容器化。
-- 内容：gateway（统一 OpenAI API 入口）+ engine registry（vllm/sglang 两种 adapter）+ routing 策略（round-robin vs prefix-aware）+ autoscaler（watch Prometheus 指标 → 调整 replicas，真实扩缩容 + scale-to-zero 演示）+ /metrics；gateway/autoscaler 自带 Dockerfile（镜像 = 交付单元）。
+- 内容：gateway（统一 OpenAI API 入口）+ engine registry（vllm/sglang 两种 adapter）+ routing 策略（round-robin vs prefix-aware）+ autoscaler（watch Prometheus 指标 → 调整 replicas，真实扩缩容 + scale-to-zero 演示）+ /metrics；gateway/autoscaler 自带 Dockerfile（镜像 = 交付单元）。T5 仅依赖 C2：引擎未就绪时可先对 **mock engine**（按 C2 的 stub，含假 /metrics）开发联调。
 - autoscaler controller 用 informer/list-watch 模式实现——已学 K8s 组件知识（kube controller 的 list-watch client 模式）第一次落地。
 - 监控：kube-prometheus-stack（Helm）——Prometheus 抓引擎/网关 /metrics，Grafana 看板（QPS、TTFT、queue depth、cache hit、replicas 曲线）。
 - 资源备忘（2026-10-02 复审）：单机 minikube 瓶颈预计是 RAM 不是 VRAM——kube-prometheus-stack 安装时在 helm values 里压低 Prometheus/Grafana 的 resource request，避免挤占引擎 pod。
