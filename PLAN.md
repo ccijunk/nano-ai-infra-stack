@@ -103,7 +103,7 @@ training-ai-infra/                     # harness（本仓库）
 
 ### T1 · nano_model — nano 模型（垂直切片：T1a 先跑通端到端，变体逐个挂 registry）
 
-- **T1a · 核心切片 + 契约冻结（全栈依赖根，唯一串行点）**：decoder-only transformer（RMSNorm、RoPE、SwiGLU、GQA）+ char-level tokenizer + safetensors 保存/加载 + `AttentionLayer` / FFN registry 接口（注册项先只有 GQA / dense）。**T1a 冻结三条契约**——其余 Topic 只依赖契约、不依赖彼此实现，技术并行：**C1** 权重契约（safetensors key/shape/dtype）；**C2** server 契约（OpenAI 兼容 API + /metrics schema，落 `doc/contracts/server_api.md`）；**C3** registry 接口（含每变体 KV 组织声明）。T1a 完成即链路最早端到端跑通；后续变体逐个挂 registry，顺带检验接口真可插拔。
+- **T1a · 核心切片 + 契约冻结（全栈依赖根，唯一串行点）**：decoder-only transformer（RMSNorm、RoPE、SwiGLU、GQA）+ char-level tokenizer + safetensors 保存/加载 + `AttentionLayer` / FFN registry 接口（注册项先只有 GQA / dense）。**T1a 冻结三条契约**——其余 Topic 只依赖契约、不依赖彼此实现，技术并行：**C1** 权重契约（safetensors key/shape/dtype 表，落 `doc/contracts/weight_format.md`）；**C2** server 契约（OpenAI 兼容 API + /metrics schema，落 `doc/contracts/server_api.md`）；**C3** registry 接口（含每变体 KV 组织声明，代码即规范：`src/nano_model/registry.py`，签名表见 T1a 设计文档）。T1a 完成即链路最早端到端跑通；后续变体逐个挂 registry，顺带检验接口真可插拔。
 - **T1b · MLA**：nope/pe 双通道，absorb + materialize 双路径。
 - **T1c · SWA + CSA2**：lightning indexer 对 cmp_kv 打分选 top-k；K̃ = [ori_kv ‖ cmp_kv top-k] 单次 softmax。
 - **T1d · KDA / linear attention**：递归状态。
