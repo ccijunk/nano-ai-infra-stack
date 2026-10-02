@@ -16,6 +16,6 @@
 
 ## 验证
 
-- [x] 全文 grep 无 `nano_aibrix` 残留
+- [x] 全文 grep `nano_aibrix` 仅命中 1 处 = `src/nano_aibrix/`（原则 10 的包名，有意保留，非残留）；目录名与正文引用均已为 nano-aibrix
 - [x] T1 表格 4 行均含 sub-topic 列与 nano 维度列
 - [x] 状态行与 T0 标记与 impl-record/001 事实一致
