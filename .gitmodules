@@ -1,0 +1,9 @@
+[submodule "nano-vllm"]
+	path = nano-vllm
+	url = https://github.com/ccijunk/nano-vllm.git
+[submodule "nano-deepspeed"]
+	path = nano-deepspeed
+	url = https://github.com/ccijunk/nano-deepspeed.git
+[submodule "mini-sglang"]
+	path = mini-sglang
+	url = https://github.com/ccijunk/mini-sglang.git
