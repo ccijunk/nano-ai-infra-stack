@@ -15,6 +15,43 @@ nano-deepspeed (训练) → nano_model (权重) → nano-vllm / mini-sglang (推
 即 AI Infra 的生命周期：**train → export → serve → route → observe**。
 每层只保留核心机制，砍掉工程外围，但机制必须忠实于真实系统（可映射到 harness `repos/` 生产参照与 fork 基座源码）。
 
+## 进度甘特图
+
+> 天数 = 计划节奏跨度（跟踪用，非承诺）；依赖关系是硬约束，跨度随实际推进修正。GitHub 渲染 mermaid。
+
+```mermaid
+gantt
+    title nano-ai-infra-stack 全栈进度
+    dateFormat  YYYY-MM-DD
+    axisFormat  %m-%d
+
+    section T0 环境
+    仓库落地（fork+submodule+还原验证）  :done, t0a, 2026-10-02, 1d
+    minikube+GPU透传+time-slicing        :t0b, after t0a, 4d
+
+    section T1 nano_model
+    T1a 核心切片（GQA+registry骨架）     :t1a, after t0b, 5d
+    T1b MLA                              :t1b, after t1a, 3d
+    T1c SWA+CSA2                         :t1c, after t1b, 3d
+    T1d KDA                              :t1d, after t1c, 3d
+    T1e MoE-FFN+双执行策略收口           :t1e, after t1d, 4d
+
+    section T2 训练
+    nano-deepspeed（TP/ZeRO+K8s Job）    :t2, after t1e, 7d
+
+    section T3/T4 推理引擎
+    nano-vllm（适配+server+/metrics）    :t3, after t2, 7d
+    mini-sglang（契约对齐）              :t4, after t3, 5d
+
+    section T5/T6 平台
+    nano-aibrix（gateway+autoscaler）    :t5, after t4, 7d
+    end-to-end 编排（deploy/+demos/）    :t6, after t5, 5d
+
+    section 里程碑
+    端到端 train→serve 首通             :milestone, m1, after t2, 0d
+    全栈闭环 observe                     :milestone, m2, after t6, 0d
+```
+
 ## 设计原则
 
 1. **GPU-first, tiny scale**：nano model ≈ 2 层 decoder-only transformer, d_model=128, char-level tokenizer——RTX 3050 Ti Laptop（4GB VRAM）全栈可跑，CPU 作 fallback；device 用 `DEVICE = "cuda" if torch.cuda.is_available() else "cpu"` 一处定义。
