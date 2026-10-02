@@ -21,5 +21,5 @@
 
 - [x] 三个 fork 可访问，submodule 克隆成功，双 remote 配置正确
 - [x] stack push 成功（main → origin/main）
-- [ ] `git clone --recurse-submodules` 全链路可还原（T0 收尾项，push submodule 接线后执行）
+- [x] `git clone --recurse-submodules` 全链路可还原（2026-10-02 实测：三 submodule 均 checkout 到记录的 pin）
 - [ ] fork 可推 commit（作品集 commit 链起点验证，随 T2/T3/T4 首次改造提交验证）
