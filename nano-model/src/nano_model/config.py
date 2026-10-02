@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+
+@dataclass
+class NanoConfig:
+    """nano_model 配置。字段与 C1 侧车 config.json 一一对应（doc/contracts/weight_format.md）。"""
+
+    vocab_size: int
+    hidden_size: int = 256
+    n_layers: int = 4
+    n_heads: int = 8
+    n_kv_heads: int = 2
+    head_dim: int = 32
+    intermediate_size: int = 768
+    rms_norm_eps: float = 1e-6
+    rope_theta: float = 10000.0
+    max_position_embeddings: int = 1024
+    tie_word_embeddings: bool = True
+    dtype: str = "bfloat16"
+    attn_impl: str = "naive"
+
+    def __post_init__(self) -> None:
+        assert self.n_heads % self.n_kv_heads == 0, "GQA group size must be integral"
+        assert self.hidden_size == self.n_heads * self.head_dim, "hidden_size must equal n_heads * head_dim"
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def to_json(self) -> str:
+        return json.dumps(self.to_dict(), indent=2)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "NanoConfig":
+        names = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in d.items() if k in names})
+
+    def save(self, path: str | Path) -> None:
+        Path(path).write_text(self.to_json())
+
+    @classmethod
+    def load(cls, path: str | Path) -> "NanoConfig":
+        return cls.from_dict(json.loads(Path(path).read_text()))

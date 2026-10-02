@@ -27,7 +27,7 @@ gantt
 
     section 契约根（串行）
     仓库落地（fork+submodule+还原验证）  :done, t0a, 2026-10-02, 1d
-    T1a 核心切片+冻结 C1/C3              :t1a, after t0a, 5d
+    T1a 核心切片+冻结 C1/C3              :done, t1a, after t0a, 5d
     冻结 C2 server 契约                  :crit, c, after t1a, 1d
 
     section 训练线
