@@ -31,7 +31,7 @@ gantt
     冻结 C2 server 契约                  :crit, c, after t1a, 1d
 
     section 训练线
-    minikube+GPU透传+time-slicing        :t0b, after t0a, 4d
+    minikube+GPU透传+time-slicing        :done, t0b, after t0a, 1d
     T2 nano-deepspeed（C1+T0b）          :t2, after c, 7d
 
     section T1 变体线

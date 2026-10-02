@@ -1,0 +1,14 @@
+# T0b · 验证 pod：GPU 透传（nvidia-smi）
+apiVersion: v1
+kind: Pod
+metadata:
+  name: verify-gpu-smi
+spec:
+  restartPolicy: Never
+  containers:
+  - name: gpu-smi
+    image: nvcr.io/nvidia/cuda:12.4.1-base-ubuntu22.04
+    command: ["nvidia-smi", "-L"]
+    resources:
+      limits:
+        nvidia.com/gpu: 1

@@ -1,0 +1,17 @@
+# T0b · GPU time-slicing 配置（单卡 4GB → advertise nvidia.com/gpu: 4）
+# renameByDefault=false：资源名不变，副本数翻倍（分时共享、无隔离）
+# 对照四种共享模式：整卡 / time-slicing（本配置）/ MIG（A100+ 硬件隔离）/ MPS
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nvidia-plugin
+  namespace: kube-system
+data:
+  config.yaml: |
+    version: v1
+    sharing:
+      timeSlicing:
+        renameByDefault: false
+        resources:
+        - name: nvidia.com/gpu
+          replicas: 4

@@ -1,0 +1,29 @@
+# T0b · 验证 pod ×2：time-slicing 存在性证明（整卡分配下第二个会 Pending）
+# apply 后两个 pod 应同时 Running，各自占用 nvidia.com/gpu: 1
+apiVersion: v1
+kind: Pod
+metadata:
+  name: verify-gpu-slice-a
+spec:
+  restartPolicy: Never
+  containers:
+  - name: hold
+    image: nvcr.io/nvidia/cuda:12.4.1-base-ubuntu22.04
+    command: ["sleep", "300"]
+    resources:
+      limits:
+        nvidia.com/gpu: 1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: verify-gpu-slice-b
+spec:
+  restartPolicy: Never
+  containers:
+  - name: hold
+    image: nvcr.io/nvidia/cuda:12.4.1-base-ubuntu22.04
+    command: ["sleep", "300"]
+    resources:
+      limits:
+        nvidia.com/gpu: 1

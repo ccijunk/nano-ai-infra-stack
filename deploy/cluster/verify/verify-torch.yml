@@ -1,0 +1,33 @@
+# T0b · 验证 pod ×2：torch GPU / CPU（镜像见 ../verify-image/，本地 build + minikube image load）
+# GPU pod 期望 VERIFY_JSON 中 cuda_available=true、device_name 含 3050 Ti
+apiVersion: v1
+kind: Pod
+metadata:
+  name: verify-torch-gpu
+spec:
+  restartPolicy: Never
+  containers:
+  - name: torch
+    image: nano-stack/verify:gpu
+    imagePullPolicy: IfNotPresent
+    resources:
+      limits:
+        nvidia.com/gpu: 1
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: verify-torch-cpu
+spec:
+  restartPolicy: Never
+  containers:
+  - name: torch
+    image: nano-stack/verify:gpu
+    imagePullPolicy: IfNotPresent
+    env:
+    - name: CUDA_VISIBLE_DEVICES
+      value: ""
+    resources:
+      limits:
+        cpu: "1"
+        memory: 2Gi
