@@ -13,7 +13,7 @@
 | `GET /health` | 200 `{"status":"ok"}`；就绪判定由实现方定义 |
 | `GET /metrics` | Prometheus text format 0.0.4 |
 
-非目标：`/v1/chat/completions`（chat 模板）、流式 SSE、logprobs、工具调用。demos/ 压测只用 completions。
+非目标：`/v1/chat/completions`（chat 模板）、**`/v1/responses`**（OpenAI 2025+ 有状态继任方向，vllm 已实现——但其 item 结构/`previous_response_id`/`store` 会话状态预设 message 模板与有状态服务端，与 nano 无模板模型及 T5 无状态路由目标不匹配，见 root/010）、流式 SSE、logprobs、工具调用。demos/ 压测只用 completions。
 
 ## POST /v1/completions
 
