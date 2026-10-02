@@ -1,6 +1,6 @@
 # nano-ai-infra-stack · Nano AI Infra 全栈计划
 
-> 状态：PLAN 已迁入本仓库（T0 · 2026-10-02，原暂存于 harness `demolearning/`）；fork/submodule 接线与 GitHub push 为 T0 剩余步骤。
+> 状态：T0 仓库落地已完成（2026-10-02，impl-record/001：三 fork 接线 + clone 还原验证）；T0 剩 minikube 工具链，T1–T6 未开始。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度。
 
 ## 目标
 
@@ -9,7 +9,7 @@ Bottom-up 自建一个最小但概念完整的 AI Infra 栈，理解完整链路
 ```
 nano-deepspeed (训练) → nano_model (权重) → nano-vllm / mini-sglang (推理引擎)
                                                     ↑
-                                          nano_aibrix (平台层: 网关/路由/扩缩容)
+                                          nano-aibrix (平台层: 网关/路由/扩缩容)
 ```
 
 即 AI Infra 的生命周期：**train → export → serve → route → observe**。
@@ -56,35 +56,39 @@ training-ai-infra/                     # harness（本仓库）
 ## Topics（按依赖顺序，每次一个）
 
 ### T0 · 环境准备 — 仓库落地 + minikube 工具链（T2/T5 共享前置）
-- **仓库落地（第一件事）**：GitHub fork 上游到 ccijunk（GeeeekExplorer/nano-vllm、zv1131860787/nano-deepspeed、sgl-project/mini-sglang）→ 创建 ccijunk/nano-ai-infra-stack → 本 PLAN 与目录骨架迁入 → harness `git submodule add` 接线 → 每个 fork：origin = 你的 fork，upstream = 原仓库。
-- 验证：`git clone --recurse-submodules` 全链路可还原；fork 可推 commit（作品集 commit 链起点）。
+- **仓库落地（✅ 已完成 2026-10-02，impl-record/001）**：GitHub fork 上游到 ccijunk（GeeeekExplorer/nano-vllm、zv1131860787/nano-deepspeed、sgl-project/mini-sglang）→ 创建 ccijunk/nano-ai-infra-stack → 本 PLAN 与目录骨架迁入 → harness `git submodule add` 接线 → 每个 fork：origin = 你的 fork，upstream = 原仓库。
+- 验证：✅ `git clone --recurse-submodules` 全链路可还原（2026-10-02 实测）；fork 可推 commit 随 T2/T3/T4 首次改造提交验证（作品集 commit 链起点）。
 - minikube（docker driver）+ kubectl + Helm 就绪；**GPU 透传（主线）**：宿主安装 nvidia-container-toolkit → `minikube start --gpus all` → 节点出现扩展资源 `nvidia.com/gpu: 4`（NVIDIA device plugin 机制——真实集群 GPU 调度的同一套模型，AI Infra 面试常客）；镜像构建流程（本地 build → `minikube image load`）；PersistentVolume 用于 checkpoint。
 - 验证：① GPU 测试 pod 内 `torch.cuda.is_available() == True`；② CPU 测试 pod 跑通 torch CPU 容器。
 - **GPU 共享（单卡 4GB 的关键配置）**：默认 device plugin 是整卡分配，单卡节点上第二个 GPU pod 会 Pending → device plugin ConfigMap 开 **time-slicing replicas=4**，物理 1 卡 advertise 成 `nvidia.com/gpu: 4`（分时共享、无隔离，nano 显存占用小故可控）。学习点对照四种共享模式：整卡 / time-slicing / MIG（硬件隔离，A100+ 专属，3050 Ti 不支持）/ MPS。
 - **Stretch（T0b）**：DRA（Dynamic Resource Allocation，K8s 1.34 GA）复刻同一共享场景——Helm 装 `nvidia-dra-driver-gpu`（须停 device plugin 上报防重复分配），用 ResourceClaim 配 MPS（有限显存隔离）/ time-slicing，与 device plugin 模式对比两代 GPU 分配 API（扩展资源计数 vs 声明式 + CEL 选择器）。
 
-### T1 · nano_model — nano 模型
-- 内容：decoder-only transformer（RMSNorm、RoPE、SwiGLU）+ char-level tokenizer + safetensors 保存/加载。
+### T1 · nano_model — nano 模型（垂直切片：T1a 先跑通端到端，变体逐个挂 registry）
+
+- **T1a · 核心切片（先做，T2 的启动条件）**：decoder-only transformer（RMSNorm、RoPE、SwiGLU、GQA）+ char-level tokenizer + safetensors 保存/加载 + `AttentionLayer` / FFN registry 接口（注册项先只有 GQA / dense）。T1a 完成 T2 即可接——链路最早端到端跑通；后续变体逐个挂 registry，顺带检验接口真可插拔。
+- **T1b · MLA**：nope/pe 双通道，absorb + materialize 双路径。
+- **T1c · SWA + CSA2**：lightning indexer 对 cmp_kv 打分选 top-k；K̃ = [ori_kv ‖ cmp_kv top-k] 单次 softmax。
+- **T1d · KDA / linear attention**：递归状态。
+- **T1e · FFN 变体 + 执行策略收口**：MoE-FFN 与 naive/flash 双路径补全全部变体。
 - **Pluggable attention registry（核心设计）**：统一 `AttentionLayer` 接口，变体即插件；每个变体声明自己的 KV 组织（这正是下游 KVCacheManager 分池的依据）：
 
-| 变体 | KV 组织 | 本仓库已有资产 |
-|------|---------|---------------|
-| MHA / GQA / MQA | per-token K, V | notes/ai-ml/transformer/gqa_mha_mqa.md |
-| MLA（nope/pe 双通道，absorb + materialize 双路径） | latent c_KV + k_pe | scratch/mla_rope_decoupled_verify.py、mla_fx_graph.py；notes mla_mechanism.md |
-| SWA（W=128，窗外块即回收）+ CSA2（lightning indexer 对 cmp_kv 打分选 top-k；K̃ = [ori_kv ‖ cmp_kv top-k] 单次 softmax） | 滑窗块 ori_kv（可回收）+ 压缩共享 KV cmp_kv（只读）+ 索引 | notes deepseek_v41_flash.md、deepseek_v4_kv_cache.md（Indexer 仅 C4A 层）、swa_csa_mechanism.md |
-| KDA / linear attention（递归状态） | 状态矩阵 S_h（head_dim²/head） | scratch/deltanet_demo.py、linear_attention_demo.py；notes kda_attention.md |
+| 变体 | KV 组织 | sub-topic | nano 维度（T1b/c/d DESIGN 定稿） | 已有资产（harness 内部，本公开仓库不可见） |
+|------|---------|-----------|----------------------------------|-------------------------------------------|
+| MHA / GQA / MQA | per-token K, V | T1a | head_dim=32 | notes/ai-ml/transformer/gqa_mha_mqa.md |
+| MLA（nope/pe 双通道，absorb + materialize 双路径） | latent c_KV + k_pe | T1b | nope=32 / pe=16 / latent=64（原 512/64 为 DeepSeek 尺度，d_model=128 装不下） | scratch/mla_rope_decoupled_verify.py、mla_fx_graph.py；notes mla_mechanism.md |
+| SWA（窗外块即回收）+ CSA2 | 滑窗块 ori_kv（可回收）+ 压缩共享 KV cmp_kv（只读）+ 索引 | T1c | W=32、compress_ratio=4、topk=16（序列短时 top-k 自然截断） | notes deepseek_v41_flash.md、deepseek_v4_kv_cache.md（Indexer 仅 C4A 层）、swa_csa_mechanism.md |
+| KDA / linear attention（递归状态） | 状态矩阵 S_h（head_dim²/head） | T1d | head_dim=32 | scratch/deltanet_demo.py、linear_attention_demo.py；notes kda_attention.md |
 
-- 验证（R4 纪律）：① 每变体 causal 前向 vs 朴素参考实现数值对齐；② append 式 KV cache decode 与 full forward 一致；③ RoPE 只旋转 pe 通道，nope 不动（MLA 规则落地）；④ absorb 与 materialize 路径 scale 一致；⑤ SWA+CSA2 双源合并 softmax 与分块参考实现一致，indexer top-k 选择正确。
-- nano 尺度参数：CSA2 用 compress_ratio=4、topk=16（机制不变，序列短时 top-k 自然截断）；SWA 窗口 W=32（原 W=128 相对 nano 上下文过长）。
-- **FFN registry（MoE 进计划，2026-10-02 决策）**：FFN 层同 attention 一样做成变体注册——dense 与 **nano MoE-FFN**（Mixture of Experts；router 打分 + top-2 路由 + load balancing loss 占位）双实现；验证 = MoE 路由输出等价「全专家计算 + top-2 掩码加权」的稠密参考 + 路由分布检查（不塌缩）。grouped GEMM 主线用纯 PyTorch 实现（办法 A/B），**留执行策略插槽**：Triton grouped GEMM 真内核 = T1 stretch side project（同一接口，验证 = 数值对齐参考实现 + launch 数/吞吐对比办法 A）；真 kernel 阅读映射在 T3。
-- **执行策略双实现（主线）**：每个 attention 变体同时提供 naive（materialize N×N）与 flash 风格（分块 online softmax，不 materialize 矩阵，纯 PyTorch ~100 行）两种执行路径，数值一致验证——对应 vLLM attention backend 抽象的另一半；Triton FA2 真内核 = T1 stretch（3050 Ti SM86 支持）。
+- 验证（R4 纪律，逐变体）：① causal 前向 vs 朴素参考实现数值对齐；② append 式 KV cache decode 与 full forward 一致；③ MLA：RoPE 只旋转 pe 通道，nope 不动；④ absorb 与 materialize 路径 scale 一致；⑤ SWA+CSA2 双源合并 softmax 与分块参考实现一致，indexer top-k 选择正确。
+- **FFN registry（MoE 进计划，2026-10-02 决策）**：FFN 层同 attention 一样做成变体注册——dense 与 **nano MoE-FFN**（Mixture of Experts；router 打分 + top-2 路由 + load balancing loss 占位）双实现；验证 = MoE 路由输出等价「全专家计算 + top-2 掩码加权」的稠密参考 + 路由分布检查（不塌缩）。grouped GEMM 主线用纯 PyTorch 实现（办法 A/B），**留执行策略插槽**：Triton grouped GEMM 真内核 = stretch side project（同一接口，验证 = 数值对齐参考实现 + launch 数/吞吐对比办法 A）；真 kernel 阅读映射在 T3。
+- **执行策略双实现（主线）**：每个 attention 变体同时提供 naive（materialize N×N）与 flash 风格（分块 online softmax，不 materialize 矩阵，纯 PyTorch ~100 行）两种执行路径，数值一致验证——对应 vLLM attention backend 抽象的另一半；Triton FA2 真内核 = stretch（3050 Ti SM86 支持）。
 - 训练默认用 GQA（T2 的被训对象）；其余变体用固定随机权重验证正确性，不参与训练。
 - 源码映射：接口对照 `repos/vllm` 的 attention backend 抽象与 per-layer-type KV pool（SWA pool / persistent pool）设计。
 - 交付：Dockerfile 自测镜像（GPU 环境一致性验证）；包本体以 uv path dependency / wheel 进入 T2/T3/T4 的镜像。
 
 ### T2 · nano-deepspeed（fork-and-modify）— 训练侧
 - 基座：nano-deepspeed fork（上游自带 ZeRO stage 0/1/2，API 对齐官方 DeepSpeed）。
-- 改造点：接 T1 nano_model 的 dataloader / loss / optimizer loop + training loop（gradient accumulation）；checkpoint save/resume（含 optimizer state 与 RNG state，落 PV）；TP（Megatron 列切/行切）与 minikube K8s Job 双 pod 形态。
+- 改造点：接 T1 nano_model 的 dataloader / loss / optimizer loop + training loop（gradient accumulation）；checkpoint save/resume（含 optimizer state 与 RNG state，落 PV）；TP（Megatron 列切/行切）与 minikube K8s Job 双 pod 形态。训练语料：**tiny-shakespeare**（~1MB 公开语料，char-level，与 T1 tokenizer 对齐；2026-10-02 复审补）。
 - **TP / ZeRO（torch.distributed 双形态，主线）**：同一份代码两种运行形态——① 本地单进程模拟（开发迭代快，world_size=1 切分逻辑验证）；② minikube K8s Job 双 pod 真分布式（torchrun --nproc_per_node=2，gloo CPU backend，真 all-reduce）——TP 列切/行切与 ZeRO stage 1（优化器状态分区）/ stage 2（+梯度分区）在真分布式下运行；nano 模型足够小，CPU pod 可承受；stage 3 / offload 不做。
 - 验证：loss 单调下降；resume 后 loss 曲线与不中断训练一致；TP 模拟前向与单卡前向数值一致；ZeRO stage1/2 分区训练与不分区 loss 曲线一致，内存账对得上理论分区收益；**双 pod 真分布式与本地单进程模拟输出一致**。
 - 工作流：debug 本地（uv run 秒级迭代）；交付 = trainer 镜像跑 minikube K8s Job（torchrun）——对应真实生产形态（MindSpeed 生产 = K8s + torchrun/Volcano 多 pod）。
@@ -113,6 +117,7 @@ training-ai-infra/                     # harness（本仓库）
 - 内容：gateway（统一 OpenAI API 入口）+ engine registry（vllm/sglang 两种 adapter）+ routing 策略（round-robin vs prefix-aware）+ autoscaler（watch Prometheus 指标 → 调整 replicas，真实扩缩容 + scale-to-zero 演示）+ /metrics；gateway/autoscaler 自带 Dockerfile（镜像 = 交付单元）。
 - autoscaler controller 用 informer/list-watch 模式实现——已学 K8s 组件知识（kube controller 的 list-watch client 模式）第一次落地。
 - 监控：kube-prometheus-stack（Helm）——Prometheus 抓引擎/网关 /metrics，Grafana 看板（QPS、TTFT、queue depth、cache hit、replicas 曲线）。
+- 资源备忘（2026-10-02 复审）：单机 minikube 瓶颈预计是 RAM 不是 VRAM——kube-prometheus-stack 安装时在 helm values 里压低 Prometheus/Grafana 的 resource request，避免挤占引擎 pod。
 - 验证：shared-prefix 流量稳定路由到同一 engine；kill 一个 engine pod 后请求 failover；压测流量驱动 autoscaler 扩容 → 撤压后 scale-to-zero；GPU pod vs CPU pod 同负载吞吐对比（在 K8s 资源调度层面体会 device 差异）。
 - 源码映射：`repos/aibrix` gateway / router / autoscaler（AIBrix 本身 K8s-native：CRD/Deployment/Service）。
 - **Stretch（T5b）**：PD 分离——nano-vllm 拆 P/D 两个 Deployment，gateway 两阶段路由（P prefill → 返回 KV transfer 参数 → D decode），对齐已学 disagg 概念（disagg_proxy_demo / PDController / XpYd）。
@@ -138,7 +143,7 @@ training-ai-infra/                     # harness（本仓库）
 
 ## 与求职项目的映射
 
-- nano_aibrix（gateway/routing/metrics/scale）↔ 项目② 模型 API 开发者平台
+- nano-aibrix（gateway/routing/metrics/scale）↔ 项目② 模型 API 开发者平台
 - nano-vllm / mini-sglang fork（scheduler/KV cache）↔ vllm-ascend 生态（项目③ 的 CI 被测物）
 - fork-and-modify 的改进 commit 历史（ccijunk 名下公开可见）= 作品集证据
 - 全栈视角 ↔ 项目① 在线学习 Notebook 平台背后的推理服务
