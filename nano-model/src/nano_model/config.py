@@ -22,6 +22,10 @@ class NanoConfig:
     tie_word_embeddings: bool = True
     dtype: str = "bfloat16"
     attn_impl: str = "naive"
+    # MLA（T1b；GQA 模型忽略这三个字段，C1 键表不受影响）
+    mla_nope: int = 32        # qk_nope_head_dim
+    mla_pe: int = 16          # qk_rope_head_dim（q/k 共用）
+    mla_latent: int = 64      # kv_lora_rank
 
     def __post_init__(self) -> None:
         assert self.n_heads % self.n_kv_heads == 0, "GQA group size must be integral"

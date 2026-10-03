@@ -1,10 +1,11 @@
-"""T1a 自检：V1–V11（doc/topics/t1a_core_slice.md §4）。全部通过退出码 0。
+"""T1a+T1b 自检：V1–V11（t1a_core_slice.md §4）+ M1–M7（t1b_mla.md §4）。全部通过退出码 0。
 
 用法：uv run python -m nano_model.selftest
 """
 
 from __future__ import annotations
 
+import copy
 import sys
 import tempfile
 import urllib.request
@@ -19,6 +20,7 @@ from .block import ModelBackbone
 from .config import NanoConfig
 from .ffn import DenseFFN
 from .generate import generate
+from .mla import MLAAttention
 from .model import NanoModel
 from .norms import RMSNorm
 from .registry import build_attention, build_ffn, register_attention, registered
@@ -133,10 +135,14 @@ def v5_rope_invariance(device: str) -> None:
 def v6_registry() -> None:
     cfg = NanoConfig(vocab_size=65)
     a, f = registered()
-    _check("V6 registry listing", a == ["gqa"] and f == ["dense"], f"{a}/{f}")
-    ok = isinstance(build_attention("gqa", cfg), GQAAttention) and isinstance(build_ffn("dense", cfg), DenseFFN)
+    _check("V6 registry listing", a == ["gqa", "mla"] and f == ["dense"], f"{a}/{f}")
+    ok = (
+        isinstance(build_attention("gqa", cfg), GQAAttention)
+        and isinstance(build_attention("mla", cfg), MLAAttention)
+        and isinstance(build_ffn("dense", cfg), DenseFFN)
+    )
     try:
-        build_attention("mla", cfg)
+        build_attention("swa", cfg)  # T1c 尚未注册 → KeyError
         ok = False
     except KeyError:
         pass
@@ -250,6 +256,138 @@ def v11_generate(device: str) -> None:
     _check("V11 generate", g1 == g2 and g1.startswith("First Citizen:\n"), f"len={len(g1)}")
 
 
+# ---------------- T1b · MLA（doc/topics/t1b_mla.md §4） ----------------
+
+
+def m1_registry() -> None:
+    a, _ = registered()  # 包导入已触发注册副作用
+    cfg = NanoConfig(vocab_size=65)
+    attn = build_attention("mla", cfg)
+    org = MLAAttention.kv_org
+    ok = (
+        "mla" in a
+        and isinstance(attn, MLAAttention)
+        and org.pools == 1
+        and org.per_token_bytes(cfg) == (cfg.mla_latent + cfg.mla_pe) * 2
+        and org.layout == "mla_latent_pe"
+    )
+    _check("M1 registry+kv_org", ok, f"per_token/layer={org.per_token_bytes(cfg)}B layout={org.layout}")
+
+
+def m2_materialize(device: str) -> None:
+    torch.manual_seed(10)
+    cfg = NanoConfig(vocab_size=65)
+    attn = MLAAttention(cfg).to(device).eval()
+    B, T, D = 2, 12, cfg.hidden_size
+    h = torch.randn(B, T, D, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0).expand(B, -1)
+    with torch.no_grad():
+        out = attn(pos, h, attn_impl="materialize")
+        h2 = h.clone()
+        h2[:, -1] += torch.randn_like(h2[:, -1])
+        out2 = attn(pos, h2, attn_impl="materialize")
+    shape_ok = tuple(out.shape) == (B, T, D)
+    causal_ok = torch.equal(out[:, :-1], out2[:, :-1])  # 改尾 token 不动前缀
+    model = NanoModel(NanoConfig(vocab_size=65, attn_impl="materialize"), attention_name="mla").to(device).eval()
+    x = torch.randint(0, 65, (2, 16), device=device)
+    pos16 = torch.arange(16, device=device).unsqueeze(0).expand(2, -1)
+    with torch.no_grad():
+        logits = model.compute_logits(model(x, pos16))
+    plug_ok = tuple(logits.shape) == (2, 16, 65)  # registry 挂进 backbone 全模型可跑
+    _check("M2 materialize", shape_ok and causal_ok and plug_ok,
+           f"shape={tuple(out.shape)} causal={causal_ok} model-plug={plug_ok}")
+
+
+def m3_rope_decoupling(device: str) -> None:
+    torch.manual_seed(11)
+    cfg = NanoConfig(vocab_size=65)
+    attn = MLAAttention(cfg).to(device).eval()
+    h = torch.randn(1, 1, cfg.hidden_size, device=device)  # 同内容向量，只换位置
+    with torch.no_grad():
+        qn0, qp0, ck0, kp0 = attn._qkv(torch.tensor([[0]], device=device), h)
+        qn5, qp5, ck5, kp5 = attn._qkv(torch.tensor([[5]], device=device), h)
+    ok = (
+        torch.equal(qn0, qn5)          # nope：位置无关（吸收前提）
+        and torch.equal(ck0, ck5)      # latent：位置无关
+        and not torch.allclose(qp0, qp5)  # pe：被旋转
+        and not torch.allclose(kp0, kp5)
+    )
+    _check("M3 rope decoupling", ok)
+
+
+def m4_absorb_equals_materialize(device: str) -> tuple[float, float]:
+    torch.manual_seed(12)
+    cfg = NanoConfig(vocab_size=65)
+    attn = MLAAttention(cfg).to(device).eval()
+    B, T = 2, 24
+    h = torch.randn(B, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0).expand(B, -1)
+    with torch.no_grad():
+        out_mat = attn(pos, h, attn_impl="materialize")
+        out_abs = attn(pos, h, attn_impl="absorb")
+    fp32_diff = (out_mat - out_abs).abs().max().item()
+    _check("M4 absorb==materialize", torch.allclose(out_mat, out_abs, atol=1e-5),
+           f"max|d|={fp32_diff:.2e} (scale 统一 1/sqrt({attn.nope}+{attn.pe}))")
+    return fp32_diff, attn
+
+
+def m5_append_decode(device: str, attn: MLAAttention) -> None:
+    torch.manual_seed(13)
+    T = 16
+    h = torch.randn(1, T, 256, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0)
+    with torch.no_grad():
+        full = attn(pos, h, attn_impl="materialize")
+        cache_c, cache_kp = None, None
+        ok = True
+        for t in range(T):
+            step = attn(pos[:, t:t + 1], h[:, t:t + 1], attn_impl="absorb",
+                        kv_c_cache=cache_c, k_pe_cache=cache_kp)
+            ok = ok and torch.allclose(step, full[:, t:t + 1], atol=1e-5)
+            _, _, ck, kp = attn._qkv(pos[:, t:t + 1], h[:, t:t + 1])  # cache 存旋转/归一化后形态
+            cache_c = ck if cache_c is None else torch.cat([cache_c, ck], dim=1)
+            cache_kp = kp if cache_kp is None else torch.cat([cache_kp, kp], dim=1)
+    _check("M5 append decode", ok, f"{T} 步逐 token append ≡ full forward")
+
+
+def m6_kv_accounting() -> None:
+    cfg = NanoConfig(vocab_size=65)
+    mla_b = MLAAttention.kv_org.per_token_bytes(cfg)
+    gqa_b = GQAAttention.kv_org.per_token_bytes(cfg)
+    cfg4 = NanoConfig(vocab_size=65, n_heads=4, head_dim=64)  # 头几何改变，hidden 不变
+    ok = (
+        mla_b == 160 and gqa_b == 256 and mla_b < gqa_b
+        and MLAAttention.kv_org.per_token_bytes(cfg4) == 160          # MLA 与头数无关
+        and GQAAttention.kv_org.per_token_bytes(cfg4) == 512          # GQA 随头几何变
+    )
+    _check("M6 kv accounting", ok, f"mla={mla_b}B gqa={gqa_b}B/token/layer")
+
+
+def m6b_scale_extrapolation() -> None:
+    mha_v3 = 2 * 128 * 128 * 2     # MHA：2(K+V)×128头×128维×2B(bf16)
+    mla_v3 = (512 + 64) * 2        # MLA：(kv_lora_rank + qk_rope)×2B
+    ratio = mha_v3 / mla_v3
+    ok = round(ratio, 1) == 56.9 and mla_v3 * 57 > mha_v3 > mla_v3 * 56
+    _check("M6b deepseek-scale extrapolation", ok,
+           f"DeepSeek-V3 MHA={mha_v3}B vs MLA={mla_v3}B/token/layer → {ratio:.1f}x")
+
+
+def m7_bf16_absorption_penalty(device: str, attn: MLAAttention, fp32_diff: float) -> None:
+    torch.manual_seed(12)  # 与 M4 同 seed：h 重建一致
+    B, T = 2, 24
+    h = torch.randn(B, T, 256, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0).expand(B, -1)
+    attn_bf = copy.deepcopy(attn).to(torch.bfloat16).eval()
+    with torch.no_grad():
+        hb = h.to(torch.bfloat16)
+        out_mat = attn_bf(pos, hb, attn_impl="materialize").float()
+        out_abs = attn_bf(pos, hb, attn_impl="absorb").float()
+    bf16_diff = (out_mat - out_abs).abs().max().item()
+    ok = bf16_diff > fp32_diff and bf16_diff > 1e-4
+    _check("M7 bf16 absorption penalty", ok,
+           f"bf16 max|d|={bf16_diff:.2e} vs fp32 {fp32_diff:.2e}（吸收放大低精度误差）")
+
+
 def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"selftest device={device}")
@@ -264,7 +402,15 @@ def main() -> None:
     v9_tokenizer()
     v10_training_smoke(device)
     v11_generate(device)
-    print(f"\nall {len(_PASS)} checks passed (V1-V11)")
+    m1_registry()
+    m2_materialize(device)
+    m3_rope_decoupling(device)
+    fp32_diff, mla_attn = m4_absorb_equals_materialize(device)
+    m5_append_decode(device, mla_attn)
+    m6_kv_accounting()
+    m6b_scale_extrapolation()
+    m7_bf16_absorption_penalty(device, mla_attn, fp32_diff)
+    print(f"\nall {len(_PASS)} checks passed (V1-V11 + M1-M7)")
 
 
 if __name__ == "__main__":
