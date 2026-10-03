@@ -1,6 +1,6 @@
 # nano-ai-infra-stack · Nano AI Infra 全栈计划
 
-> 状态：T0 仓库落地已完成（2026-10-02，impl-record/root/001：三 fork 接线 + clone 还原验证）；T0 剩 minikube 工具链，T1–T6 未开始。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根，四线并行（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。
+> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。
 
 ## 目标
 
@@ -28,7 +28,7 @@ gantt
     section 契约根（串行）
     仓库落地（fork+submodule+还原验证）  :done, t0a, 2026-10-02, 1d
     T1a 核心切片+冻结 C1/C3              :done, t1a, after t0a, 5d
-    冻结 C2 server 契约                  :crit, c, after t1a, 1d
+    冻结 C2 server 契约（v1.2 sign-off）   :done, crit, c, after t1a, 1d
 
     section 训练线
     minikube+GPU透传+time-slicing        :done, t0b, after t0a, 1d
