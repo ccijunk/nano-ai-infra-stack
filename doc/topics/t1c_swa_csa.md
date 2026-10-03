@@ -3,7 +3,7 @@
 状态：DESIGN v2（2026-10-03，变体线）｜实现：`nano-model/src/nano_model/swa_csa.py`（新文件，C3 注册挂载）
 v2 修订：纳入 CSA2 三模式（用户裁决 2026-10-03，PLAN L107/L116/L119 标题原文为准）；原「单层 CSA 是 PLAN 范围」论断撤回——PLAN 正文只写了单层机制，标题是 CSA2，歧义应交裁决而非静默缩窄。
 上游消费：T3 block manager（双池：滑窗块可回收 + 压缩池只读）；不参与训练（随机权重验证正确性）。
-机制依据：notes/ai-ml/transformer/swa_csa_mechanism.md（一手源码核对 @2026-09-13）；PLAN L107/L116 参数定死（行号 @ commit 1b9bea7 后的工作树）。
+机制依据：notes/ai-ml/transformer/swa_csa_mechanism.md（一手源码核对 @2026-09-13）；PLAN L107/L116 参数定死（行号 @ commit c2f49ff 后的工作树，哈希经 root/013 历史改写）。
 
 ## 1. what / why
 

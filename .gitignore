@@ -1,2 +1,3 @@
-# 镜像构建用的预取 wheel 缓存（数百 MB~GB，不入库；见 docker/Dockerfile.base 与 doc/contracts/image_stack.md）
-docker/wheels/
+__pycache__/
+*.pyc
+.venv/
