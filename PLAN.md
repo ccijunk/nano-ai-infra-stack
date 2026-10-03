@@ -1,6 +1,6 @@
 # nano-ai-infra-stack · Nano AI Infra 全栈计划
 
-> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。
+> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**；2026-10-03 另立 **C4 镜像契约**（root/012）：单 base `torch 2.9.1+cu130` 统一四组件，base 归属迁至 `docker/`。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。
 
 ## 目标
 
@@ -17,7 +17,7 @@ nano-deepspeed (训练) → nano_model (权重) → nano-vllm / mini-sglang (推
 
 ## 进度甘特图（依赖 DAG）
 
-> 天数 = 计划节奏跨度（跟踪用，非承诺）。**并行分支 = 技术就绪**（T1a 契约冻结后四线只依赖契约）——**线 = 甘特图 section，一 agent 一线，记录按线分目录**（root/005 协议）；执行纪律 = 线内一次一个 Topic。真串行边仅三条：T1a→全部（C1/C2/C3 契约冻结）、T0b→T2/T5/T6（minikube 交付形态）、全部镜像→T6。GitHub 渲染 mermaid。
+> 天数 = 计划节奏跨度（跟踪用，非承诺）。**并行分支 = 技术就绪**（T1a 契约冻结后四线只依赖契约）——**线 = 甘特图 section，一 agent 一线，记录按线分目录**（root/005 协议）；执行纪律 = 线内一次一个 Topic。真串行边仅三条：T1a→全部（C1/C2/C3 契约冻结）、T0b→T2/T5/T6（minikube 交付形态）、全部镜像→T6。**C4 镜像契约不构成串行边**（构建期对齐，非代码依赖）。GitHub 渲染 mermaid。
 
 ```mermaid
 gantt
@@ -29,6 +29,7 @@ gantt
     仓库落地（fork+submodule+还原验证）  :done, t0a, 2026-10-02, 1d
     T1a 核心切片+冻结 C1/C3              :done, t1a, after t0a, 5d
     冻结 C2 server 契约（v1.2 sign-off）   :done, crit, c, after t1a, 1d
+    C4 镜像契约+共享 base（docker/）      :done, c4, after c, 1d
 
     section 训练线
     minikube+GPU透传+time-slicing        :done, t0b, after t0a, 1d
@@ -85,6 +86,7 @@ training-ai-infra/                     # harness（本仓库）
     ├── nano-vllm/                     # T3 · submodule ← ccijunk/nano-vllm
     ├── mini-sglang/                   # T4 · submodule ← ccijunk/mini-sglang【默认 fork；SM86 跑不通则退化 folder】
     ├── nano-aibrix/                   # T5 · folder（src layout：src/nano_aibrix/；aibrix 生产级无 nano 上游，harness repos/aibrix 作参照）
+    ├── docker/                        # C4 · 共享镜像基座（Dockerfile.base；root 线写域，其余线只读）
     ├── deploy/                        # T6 · K8s YAML 编排（manifest 声明式串全链路）
     └── demos/                         # T6 · 测试脚本（压测工具源码 + Dockerfile → 压测镜像）
 ```
@@ -103,7 +105,7 @@ training-ai-infra/                     # harness（本仓库）
 
 ### T1 · nano_model — nano 模型（垂直切片：T1a 先跑通端到端，变体逐个挂 registry）
 
-- **T1a · 核心切片 + 契约冻结（全栈依赖根，唯一串行点）**：decoder-only transformer（RMSNorm、RoPE、SwiGLU、GQA）+ char-level tokenizer + safetensors 保存/加载 + `AttentionLayer` / FFN registry 接口（注册项先只有 GQA / dense）。**T1a 冻结三条契约**——其余 Topic 只依赖契约、不依赖彼此实现，技术并行：**C1** 权重契约（safetensors key/shape/dtype 表，落 `doc/contracts/weight_format.md`）；**C2** server 契约（OpenAI 兼容 API + /metrics schema，落 `doc/contracts/server_api.md`）；**C3** registry 接口（含每变体 KV 组织声明，代码即规范：`src/nano_model/registry.py`，签名表见 T1a 设计文档）。T1a 完成即链路最早端到端跑通；后续变体逐个挂 registry，顺带检验接口真可插拔。
+- **T1a · 核心切片 + 契约冻结（全栈依赖根，唯一串行点）**：decoder-only transformer（RMSNorm、RoPE、SwiGLU、GQA）+ char-level tokenizer + safetensors 保存/加载 + `AttentionLayer` / FFN registry 接口（注册项先只有 GQA / dense）。**T1a 冻结三条契约**——其余 Topic 只依赖契约、不依赖彼此实现，技术并行：**C1** 权重契约（safetensors key/shape/dtype 表，落 `doc/contracts/weight_format.md`）；**C2** server 契约（OpenAI 兼容 API + /metrics schema，落 `doc/contracts/server_api.md`）；**C3** registry 接口（含每变体 KV 组织声明，代码即规范：`src/nano_model/registry.py`，签名表见 T1a 设计文档）。T1a 完成即链路最早端到端跑通；后续变体逐个挂 registry，顺带检验接口真可插拔。**另立 C4 镜像契约**（构建期对齐，非 T1a 产物、不阻塞代码）：`doc/contracts/image_stack.md`，root 线写域。
 - **T1b · MLA**：nope/pe 双通道，absorb + materialize 双路径。
 - **T1c · SWA + CSA2**：lightning indexer 对 cmp_kv 打分选 top-k；K̃ = [ori_kv ‖ cmp_kv top-k] 单次 softmax。
 - **T1d · KDA / linear attention**：递归状态。
