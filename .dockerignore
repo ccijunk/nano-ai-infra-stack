@@ -1,0 +1,12 @@
+# 构建上下文裁剪：venv / 运行产物 / 缓存不进镜像（COPY nano-model、COPY nano-deepspeed 均受约束）
+**/.venv
+**/__pycache__
+**/*.pyc
+nano-deepspeed/runs/
+**/.git
+repos/
+impl-record/
+notes/
+scenarios/
+*.md
+!README.md

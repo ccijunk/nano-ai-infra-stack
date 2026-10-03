@@ -1,7 +1,14 @@
 # L1 共享镜像基座（C4 镜像契约 · doc/contracts/image_stack.md）
 # 归属：root 线。只读消费方：train / engine / platform / variants。
-# 构建上下文恒为 stack 根：
-#   docker build -f docker/Dockerfile.base -t nano-stack/base:torch-cu13-py312 .
+#
+# 构建上下文 = `docker/`（**不是 stack 根**：torch 轮子太大，避免拖慢各线 L2 构建）：
+#   docker build -f docker/Dockerfile.base -t nano-stack/base:torch-cu13-py312 docker/
+#
+# 前置：预取 torch 轮子（容器内直连各源均不稳定，见 §源选型；宿主网络可靠）：
+#   cd docker/wheels && curl -L --retry 10 --retry-all-errors -C - -o \
+#     torch-2.9.1+cu130-cp312-cp312-manylinux_2_28_x86_64.whl \
+#     "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torch-2.9.1%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl"
+#   （docker/wheels/ 已 gitignore；校验：python3 -c "import zipfile;zipfile.ZipFile('<whl>').testzip()"）
 #
 # 版本裁决（2026-10-03）：torch 2.9.1+cu130 —— 满足 T1(>=2.5) / T3(>=2.4) / T4(<2.10) 三者的交集，
 # 且命中 flash-attn 预编译 wheel（flash_attn-2.8.3.post1+cu.13.0.torch.2.9-cp312）→ T3 零编译。
@@ -11,25 +18,26 @@ FROM ${BASE}
 
 # 源选型（2026-10-03 容器内实测，证据见 impl-record/root/012）：
 #   TUNA PyPI                   8.94 MB/s，索引页 8/8 可靠   ← --index-url（全部依赖）
-#   SJTU pytorch-wheels/cu130   直链 wheel 4.7–9.8 MB/s      ← torch 本体
-#   SJTU 索引页                 容器内约 40% SSL 掉线        ← 故 torch 走直链，不走其索引
+#   SJTU pytorch-wheels/cu130   宿主预取（容器内：直链 4.7–9.8 MB/s 但 ~40% 断流；索引页同样掉线）
 #   Aliyun（PyPI 与 pytorch-wheels） 宿主 3.7–9.3 MB/s 但容器内 0.08 MB/s ← 弃用
 #   download-r2.pytorch.org 0.2 MB/s；pypi.nvidia.com ReadTimeout ← 首次构建即因此失败
 ARG PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
-ARG TORCH_WHEEL=https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torch-2.9.1%2Bcu130-cp312-cp312-manylinux_2_28_x86_64.whl
 
 RUN apt-get update && apt-get install -y --no-install-recommends python3.12 python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
-# 为什么 torch 必须是 `+cu130` 直链：PyPI 上的 torch 2.9.1 是 cu12.8 构建（依赖 nvidia-*-cu12），
+# 为什么 torch 必须是 `+cu130`：PyPI 上的 torch 2.9.1 是 cu12.8 构建（依赖 nvidia-*-cu12），
 #   与 astral cu130 的 flash-attn 预编译轮子不匹配。直链文件名里的 cp312 对应本镜像的 python3.12。
 # torch 独占一层（~612MB 轮子 + ~2GB nvidia-* 依赖）：只有本 pin 变更才重建。
 # triton 由 torch 依赖自动带入（T3 nano-vllm 需要）。
 # --retries/--timeout：数 GB 下载，默认 15s 超时在跨网链路上必然失败。
 # 注：-base（非 -runtime/-devel）足够 —— pip 版 torch 自带 nvidia-* cu13 运行时库；本层不需要 nvcc。
-RUN pip3 install --break-system-packages --no-cache-dir --index-url ${PIP_INDEX} \
+COPY wheels /wheels
+RUN pip3 install --break-system-packages --no-cache-dir \
+      --index-url ${PIP_INDEX} --find-links /wheels \
       --retries 10 --timeout 180 \
-      "${TORCH_WHEEL}"
+      torch==2.9.1+cu130 \
+    && rm -rf /wheels
 
 RUN pip3 install --break-system-packages --no-cache-dir --index-url ${PIP_INDEX} \
       --retries 10 --timeout 180 \

@@ -1,0 +1,67 @@
+# T2b · V9：2-pod torchrun 训练 Job（GPU / time-slicing ×4 / gloo）——分布式交付形态验证
+# 判定：Job Completed + hostPath PV 上有 checkpoint（model/ = C1 导出 + optim_rank{0,1}.pt + meta.json 完整）
+#       + pod 日志 torch.cuda.is_available()=True（T0b 集群：deploy/cluster/device-plugin-*.yml，见 root/008）
+# 镜像：docker build -f nano-deepspeed/Dockerfile.base -t nano-stack/base:torch-cu13-py312 .  # 仅首次
+#       docker build -f nano-deepspeed/Dockerfile -t nano-stack/train:t2 .                    # 代码改动 ~1min
+#       minikube -p nano-stack image load nano-stack/base:torch-cu13-py312 nano-stack/train:t2
+# 部署：kubectl apply -f deploy/cluster/train/train-job.yaml && kubectl wait --for=condition=complete job/nano-train --timeout=900s
+# 产物：minikube ssh -- ls /mnt/nano-stack/train/v9/ckpt/step000020
+#
+# rendezvous 实测（v1.34，2026-10-03）：Indexed Job pod hostname = <job>-<index>，
+# headless svc（publishNotReadyAddresses）+ subdomain 使 nano-train-0.nano-train-hs 可解析；
+# 容器内 sleep 10 缓解 endpoints 传播时序（t=0 立即解析会 NXDOMAIN）。
+apiVersion: v1
+kind: Service
+metadata:
+  name: nano-train-hs
+  labels: {app: nano-train}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app: nano-train}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nano-train
+spec:
+  completionMode: Indexed
+  completions: 2
+  parallelism: 2
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {app: nano-train}
+    spec:
+      subdomain: nano-train-hs
+      restartPolicy: Never
+      containers:
+      - name: trainer
+        image: nano-stack/train:t2
+        imagePullPolicy: IfNotPresent
+        workingDir: /opt/nano-deepspeed
+        command: ["sh", "-c"]
+        args:
+          - |
+            sleep 10
+            exec torchrun --nnodes=2 --node-rank=$JOB_COMPLETION_INDEX --nproc-per-node=1 \
+              --master-addr=nano-train-0.nano-train-hs --master-port=29500 \
+              train_nano_model.py \
+                --data data/input.txt \
+                --out /output/v9 \
+                --device cuda \
+                --steps 20 --batch-size 8 --grad-accum 4 --seq-len 256 \
+                --zero-stage 0 --save-every 10
+        env:
+        - name: OMP_NUM_THREADS
+          value: "2"
+        volumeMounts:
+        - {name: output, mountPath: /output}
+        resources:
+          requests: {cpu: "1", memory: 2Gi}
+          limits: {cpu: "2", memory: 4Gi, nvidia.com/gpu: "1"}
+      volumes:
+      - name: output
+        hostPath:
+          path: /mnt/nano-stack/train
+          type: DirectoryOrCreate
