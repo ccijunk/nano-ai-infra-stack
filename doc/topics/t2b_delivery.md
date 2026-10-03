@@ -46,15 +46,21 @@ V9 定义更新：Indexed Job 2-pod（`--nnodes=2`），每 pod 申请 `nvidia.c
 （stage0 无梯度 AR；NCCL 是 T5 课题）。集群前提（root/008 已交付）：自有
 device-plugin 三件套 `deploy/cluster/{device-plugin-rbac,gpu-slicing-configmap,device-plugin-ds}.yml`。
 
-## 镜像管线（nano-deepspeed/Dockerfile{,.base} + .dockerignore）
+## 镜像管线（L1 共享基座 + L2 组件镜像，C4 契约）
 
-- **测速选源**（1MB 采样，2026-10-03）：Aliyun 1.78 MB/s > TUNA 1.15 > Tencent 1.07 > pypi.org 0.33
-- **分层**：`Dockerfile.base`（apt + torch 全家桶，构建一次后 layer 永久缓存）
-  / `Dockerfile`（FROM base + 代码 COPY + `--no-deps --no-build-isolation` 安装，代码改动 ~1min）
-- **.dockerignore**（stack 根）：排除 .venv×2 / __pycache__ / runs/ / repos/ / 文档
-- **pip cache mount（buildx `--mount=type=cache`）降级**：本机 docker 29.8.1 无 buildx
-  插件；layer cache 已覆盖主诉求（多次构建），依赖变更时的全量重下接受为一次性
-  成本——装 `docker-buildx` 后恢复 cache mount（Dockerfile.base 内注释声明）
+镜像分层归属 **C4 契约（doc/contracts/image_stack.md，root 线）**，本 Topic 为消费方：
+
+- **L1** = `docker/Dockerfile.base`（root 线写域）：cuda 13.0.1-base + py3.12 +
+  torch 2.9.1+cu130（四组件版本交集 + flash-attn 预编译 wheel 唯一解，否决 2.14.1）；
+  torch 轮子宿主预取 `docker/wheels/` 绕容器内源不稳（root/012 §意外）
+- **L2** = `nano-deepspeed/Dockerfile`：FROM base + 代码 COPY +
+  `--no-deps --no-build-isolation`，代码改动 ~1min（C4 R4 构建上下文恒为 stack 根；
+  R5 本地 build + `minikube image load`，无 registry）
+- **.dockerignore**（stack 根，本 Topic 交付）：排除 .venv×2 / __pycache__ / runs/ /
+  repos/ / 文档——无它时构建上下文吸入 5.3GB×2
+- 勘误：本 Topic 早期的临时 base（nano-deepspeed/Dockerfile.base，torch 2.14.1 +
+  Aliyun 宿主测速 1.78 MB/s）已被 C4 取代删除——教训：**宿主测速 ≠ 容器内实际速度**
+  （Aliyun 容器内 0.08 MB/s，C4 §2.1）
 
 ## selftest 并行（selftest_t2.py `--jobs=N`）
 
