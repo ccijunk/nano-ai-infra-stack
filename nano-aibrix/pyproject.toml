@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nano-aibrix"
+version = "0.1.0"
+description = "nano-aibrix: gateway / routing / autoscaler for the nano AI infra stack"
+requires-python = ">=3.12"
+# Runtime deps for the phase-2 HTTP serving layer only. Core decision modules
+# (router / autoscaler / metrics / mock_engine) are stdlib-only by design
+# (doc/topics/t5_nano_aibrix.md §0) so they qualify for C5 LV1-a.
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "prometheus-client>=0.20",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nano_aibrix"]
