@@ -140,3 +140,26 @@ LV2（分期 3，minikube）：gateway Deployment + mock engine×2；判据 = �
 - prefix-aware 路由（需真引擎 prefix/radix cache 内省——T3/T4 就绪后加，接口已预留：策略只需读 `PodView.metrics` 约定新键）
 - Prometheus server / Grafana（分期 3，kube-prometheus-stack）
 - PD 分离路由（T5b stretch，不在 T5 主线）
+
+## 5. production mapping（C7，platform/003 回溯补节）
+
+按 C7 §2 模板对齐生产形态（锚点均 file:line，2026-10-05 逐行核验）；降级声明 = C7 三问（砍了什么 / 为什么 nano 可砍 / 何时失效）。
+
+| nano 组件 | 生产对标（file:line） | 宿主进程 | 生产语言 | nano 语言 | 降级声明 |
+|---|---|---|---|---|---|
+| gateway HTTP 编排（`gateway.py`） | aibrix `pkg/plugins/gateway/`（Envoy ext_proc 扩展：[gateway_rsp_headers.go:23-25](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/plugins/gateway/gateway_rsp_headers.go#L23-L25) ext_proc imports） | 独立 ext_proc gRPC 服务进程，挂在 Envoy 数据面之后 | Go | Python（FastAPI） | **砍**：Envoy 数据面、ext_proc 流式协议、goroutine-per-request。**可砍**：nano 流量个位数并发，同步单循环转发足够。**失效边界**：高并发长连接扇入——ext_proc 双向流 + 轻量协程模型在千级并发下才显出必要性；sync httpx 单循环会放大尾延迟 |
+| 路由策略（`router.py` 三策略） | [simple_session_affinity.go:106-144](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/plugins/gateway/algorithms/simple_session_affinity.go#L106-L144)（fnv1a + HRW）、`algorithms/pd/token_load_tracker.go`（load-aware 思想） | 同 gateway 进程（aibrix 算法是 `algorithms/*.go` 纯函数，无独立进程） | Go | Python | 纯函数核语言无关（fnv1a 常数对齐 Go uint64 溢出语义 → Python 掩码）；砍的是 aibrix 的策略热更新/配置面。失效边界：策略数量大增时 registry 无灰度切换能力 |
+| pod 状态源（`gateway.py` EnginePool，分期 2） | [pkg/cache/informers.go:69-93](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/cache/informers.go#L69-L93)（SharedInformerFactory → Pods().Informer() + WaitForCacheSync） | gateway 进程内 client-go informer 缓存 | Go | Python：分期 2 = 静态 addr 表 + 按需 `/metrics` scrape；分期 3 = informer/list-watch 模式接 K8s API（客户端库未决，DESIGN 定） | **砍**：无 K8s——pod 表是启动参数不是 watch 出来的。**可砍**：分期 2 目标是路由/failover 语义，pod 集静态即可。**失效边界**：pod 动态伸缩——autoscaler 缩容后静态表指向死 pod（failover 会兜住但路由浪费一跳）；分期 3 必须换 list-watch（C7 §3：不得定时全量拉取伪装） |
+| autoscaler 决策核（`autoscaler.py`） | [workload_scale.go:212](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/controller/podautoscaler/workload_scale.go#L212) `SetDesiredReplicas`（决策→写回边界）；进程形态 = `cmd/controllers/main.go` 单二进制（[Dockerfile:24,28](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/build/container/Dockerfile#L24-L28) CGO_ENABLED=0 + distroless） | 独立 controller daemon（非 gateway 进程内） | Go | Python：分期 1-2 = 进程内模块；分期 3 = 独立 daemon 进程接 K8s API（C7 §4 拓扑对齐 `controllers`） | **砍**：KPA panic/stable 双轨 → HPA reactive 公式（§1.2 已声明，KPA 列 stretch）。**可砍**：nano 负载无突发模式可预测。**失效边界**：突发流量（panic window 短时多倍扩容）——reactive 公式追不上；scale 写回（改 replica）分期 3 才落地，分期 1-2 只算不写 |
+| mock engine（`mock_engine.py`） | 无直接对标（测试替身）；C2 schema 锚 vllm `entrypoints/openai/completion/protocol.py:61,64,281-282` | 生产对应物 = vllm 引擎进程（Python） | Python | Python 纯 stdlib | 测试替身非生产组件；确定性伪文本替代模型前向（无采样）。C4 既批例外：复用 `gateway:t5` 镜像换 command，不再扩大 |
+| 网关自身 metrics（`/metrics`） | aibrix gateway 指标经 Envoy/Prometheus 体系暴露 | 同 gateway 进程 | Go | Python（prometheus_client） | scrape 通道类型与生产一致（C7 §3 已达标）；砍的是 Grafana 面板与告警规则（分期 3 kube-prometheus-stack 再补） |
+
+**通道矩阵（C7 §3 现状 vs 分期 3 目标）**：
+
+| 生产通道 | 现状 | 目标 |
+|---|---|---|
+| HTTP API 调用 | ✅ 分期 2（C2 全透传） | 保持 |
+| Prometheus 指标抓取 | ✅ 分期 2（引擎 scrape + 网关自导出） | 分期 3 挂 kube-prometheus-stack |
+| 引擎 KV 事件推送（ZMQ，`Dockerfile.gateway` L41/47 CGO_ENABLED=1 -tags=zmq） | ❌ 未建 | 分期 3+ 推送通道（ZMQ 或显式声明的等价物），禁止轮询伪装 |
+| K8s 状态感知（informer list-watch） | ❌ 静态表 | 分期 3 informer/list-watch 模式 |
+| P↔D KV 共享（C6 存储） | ❌ | T5b（介质 = T5c L2，P/D 无直连） |
