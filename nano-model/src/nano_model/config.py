@@ -36,6 +36,10 @@ class NanoConfig:
     kda_d_g: int = 64         # 低秩瓶颈维度（K3 同款；nano 下无参数节省意义，保结构锚点）
     kda_g_min: float = -5.0   # 有界衰减下界：g = g_min·sigmoid(e^A·z) ∈ (g_min,0)，α = exp(g)
     kda_conv_kernel: int = 4  # key 短卷积 kernel（depthwise 因果，只作用于 key）
+    # MoE（T1e；dense 路径忽略，C1 键表不受影响）
+    moe_n_experts: int = 8      # 专家数 E（Mixtral 8x7B 同款）
+    moe_top_k: int = 2          # 每 token 路由专家数 k（选中集合不重归一化）
+    moe_intermediate: int = 256 # 专家 FFN 中间维（DeepSeek 式小专家；dense 为 768）
 
     def __post_init__(self) -> None:
         assert self.n_heads % self.n_kv_heads == 0, "GQA group size must be integral"

@@ -14,6 +14,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from .config import NanoConfig
+from .flash_softmax import flash_mha
 from .norms import RMSNorm
 from .registry import AttentionLayer, KVOrganization, register_attention
 from .rotary import RotaryEmbedding
@@ -73,8 +74,11 @@ class MLAAttention(AttentionLayer):
         kv_c_cache: torch.Tensor | None = None,  # [B, S, L] 历史压缩 latent（append 式 decode 用）
         k_pe_cache: torch.Tensor | None = None,  # [B, S, R] 历史 k_pe（已旋转）
     ) -> torch.Tensor:
-        if attn_impl not in ("materialize", "absorb"):
-            raise ValueError(f"MLA attn_impl '{attn_impl}' 未实现（可选 materialize/absorb）")
+        if attn_impl not in ("materialize", "absorb", "flash"):
+            raise ValueError(
+                f"MLA attn_impl '{attn_impl}' 未实现（可选 materialize/absorb/flash——"
+                "flash = materialize 还原 k/v 后换 flash 内核，T1e 设计 §3）"
+            )
         if (kv_c_cache is None) != (k_pe_cache is None):
             raise ValueError("kv_c_cache 与 k_pe_cache 必须同时提供")
         B, T, _ = hidden_states.shape
@@ -94,15 +98,19 @@ class MLAAttention(AttentionLayer):
         k_idx = torch.arange(S, device=hidden_states.device).unsqueeze(0)          # [1, S] key 列
         mask = (k_idx <= q_idx).view(1, 1, T, S)                                   # bool，True=可见
 
-        if attn_impl == "materialize":
+        if attn_impl in ("materialize", "flash"):  # 还原 k/v 即标准 MHA——执行策略与变体正交（T1e 设计 §3）
             k_nope = torch.einsum("btl,hlp->bthp", c_all, self.w_uk)          # [B,S,H,P]
             v = torch.einsum("btl,hlv->bthv", c_all, self.w_uv)               # [B,S,H,V]
             k = torch.cat([k_nope, kp_all.unsqueeze(2).expand(B, S, self.n_heads, self.pe)], dim=-1)
             q = torch.cat([q_nope, q_pe], dim=-1)                             # [B,T,H,P+R]
-            o = F.scaled_dot_product_attention(
-                q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2),
-                attn_mask=mask, scale=self.scale,
-            )                                                                  # [B,H,T,V]
+            if attn_impl == "flash":
+                o = flash_mha(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2),
+                              scale=self.scale, is_causal=True, q_offset=s_prev)
+            else:
+                o = F.scaled_dot_product_attention(
+                    q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2),
+                    attn_mask=mask, scale=self.scale,
+                )                                                              # [B,H,T,V]
             o = o.transpose(1, 2).reshape(B, T, self.n_heads * self.v_dim)
         else:  # absorb
             q_latent = torch.einsum("bthp,hpl->bthl", q_nope, self.w_uk.transpose(1, 2))  # q_nope·W_UKᵀ

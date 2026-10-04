@@ -193,7 +193,10 @@ class SWACSAAttention(AttentionLayer):
         cmp_cache: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         if attn_impl != "naive":
-            raise NotImplementedError(f"attn_impl '{attn_impl}' 未实现（合并路径即唯一实现）")
+            raise NotImplementedError(
+                f"attn_impl '{attn_impl}' 未实现（SWA+CSA 豁免 flash：窗口+top-k 双源 mask，"
+                "S4 的 LSE 重缩放合并已是 flash 同族数学——收口见 T1e 设计 §3）"
+            )
         if swa_cache is None:
             return self._forward_prefill(positions, hidden_states, cmp_cache)
         return self._forward_decode(positions, hidden_states, swa_cache, cmp_cache)

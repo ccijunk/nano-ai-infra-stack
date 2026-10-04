@@ -19,10 +19,12 @@ from .attention import GQAAttention
 from .block import ModelBackbone
 from .config import NanoConfig
 from .ffn import DenseFFN
+from .flash_softmax import flash_mha
 from .generate import generate
 from .kda import KDAAttention, kda_step
 from .mla import MLAAttention
 from .model import NanoModel
+from .moe_ffn import MoEFFN
 from .norms import RMSNorm
 from .registry import build_attention, build_ffn, register_attention, registered
 from .rotary import RotaryEmbedding
@@ -137,7 +139,7 @@ def v5_rope_invariance(device: str) -> None:
 def v6_registry() -> None:
     cfg = NanoConfig(vocab_size=65)
     a, f = registered()
-    _check("V6 registry listing", a == ["gqa", "kda", "mla", "swa_csa"] and f == ["dense"], f"{a}/{f}")
+    _check("V6 registry listing", a == ["gqa", "kda", "mla", "swa_csa"] and f == ["dense", "moe"], f"{a}/{f}")
     ok = (
         isinstance(build_attention("gqa", cfg), GQAAttention)
         and isinstance(build_attention("mla", cfg), MLAAttention)
@@ -849,6 +851,199 @@ def k9_prefix_independence(device: str) -> None:
     _check("K9 short conv causality", ok, "改 token 40：位置 <40 输出 bitwise 不变（卷积窗口+递归均因果）")
 
 
+# ---------------- T1e · MoE + flash（doc/topics/t1e_moe_flash.md §5） ----------------
+
+
+def e1_registry() -> None:
+    _, f = registered()  # 包导入已触发注册副作用
+    cfg = NanoConfig(vocab_size=65)
+    ok = f == ["dense", "moe"] and isinstance(build_ffn("moe", cfg), MoEFFN)
+    model = NanoModel(NanoConfig(vocab_size=65), ffn_name="moe").eval()  # registry 直插 backbone，model.py 零改动
+    x = torch.randint(0, 65, (2, 16))
+    pos = torch.arange(16).unsqueeze(0).expand(2, -1)
+    with torch.no_grad():
+        logits = model.compute_logits(model(x, pos))
+    ok = ok and tuple(logits.shape) == (2, 16, 65)
+    _check("E1 registry+model plug", ok, f"ffn={f}")
+
+
+def _ref_moe(ffn: MoEFFN, x: torch.Tensor) -> torch.Tensor:
+    """独立参考：全专家全 token 计算 + top-2 掩码加权（einsum 无 dispatch 代码，防同源循环论证）。"""
+    with torch.no_grad():
+        probs = ffn.router(x).softmax(-1)
+        w, ids = probs.topk(ffn.top_k, dim=-1)
+        h = torch.einsum("nd,efd->nef", x, ffn.w13)         # [N,E,2I]
+        g, u = h.chunk(2, dim=-1)
+        y = torch.einsum("nei,edi->ned", F.silu(g) * u, ffn.w2)  # [N,E,D]
+        wfull = torch.zeros_like(probs).scatter(1, ids, w)  # top-2 掩码 + 权重放置
+        return (y * wfull.unsqueeze(-1)).sum(1)
+
+
+def e2_dense_reference(device: str) -> None:
+    torch.manual_seed(41)
+    cfg = NanoConfig(vocab_size=65)
+    ffn = MoEFFN(cfg).to(device).eval()
+    B, T, D = 2, 128, cfg.hidden_size
+    x = torch.randn(B, T, D, device=device)
+    with torch.no_grad():
+        got = ffn(x)
+        ref = _ref_moe(ffn, x.reshape(-1, D)).view(B, T, D)
+    _check("E2 moe ≡ dense reference", torch.allclose(got, ref, atol=1e-5),
+           f"max|d|={(got - ref).abs().max():.2e}（dispatch vs 全专家掩码加权）")
+
+
+def e3_scheme_a_equals_b(device: str) -> None:
+    torch.manual_seed(42)
+    cfg = NanoConfig(vocab_size=65)
+    ffn = MoEFFN(cfg).to(device).eval()
+    x = torch.randn(2, 48, cfg.hidden_size, device=device)  # T=48：分段数足够不均匀
+    with torch.no_grad():
+        a = ffn(x)
+        b = ffn.forward_grouped_b(x)
+        import time
+        n_it = 20
+        t0 = time.perf_counter()
+        for _ in range(n_it):
+            ffn(x)
+        torch.cuda.synchronize() if device == "cuda" else None
+        t_a = (time.perf_counter() - t0) / n_it * 1e3
+        t0 = time.perf_counter()
+        for _ in range(n_it):
+            ffn.forward_grouped_b(x)
+        torch.cuda.synchronize() if device == "cuda" else None
+        t_b = (time.perf_counter() - t0) / n_it * 1e3
+    _check("E3 scheme A ≡ B", torch.allclose(a, b, atol=1e-5), f"max|d|={(a - b).abs().max():.2e}")
+    print(f"     [demo] 方案 A（逐专家 GEMM）{t_a:.2f} ms vs 方案 B（padded bmm）{t_b:.2f} ms"
+          f"——notes 实测 padded 反而慢 2×（41.9 vs 82.6 ms，浪费 115% 算力），nano 规模不作硬断言")
+
+
+def e4_route_balance(device: str) -> None:
+    shares, auxes = [], []
+    for seed in range(3):
+        torch.manual_seed(40 + seed)
+        cfg = NanoConfig(vocab_size=65)
+        ffn = MoEFFN(cfg).to(device).eval()  # 随机 router + 随机输入 → 大数定律下近似均匀
+        x = torch.randn(2, 128, cfg.hidden_size, device=device)  # N=256 slot=512，期望 64/专家
+        with torch.no_grad():
+            ffn(x)
+        counts = ffn.last_route_counts.float()
+        shares.append((counts.max() / counts.sum()).item())
+        auxes.append(ffn.last_aux_loss.item())
+    ok = max(shares) <= 0.5 and all(0.8 < a < 1.25 for a in auxes)
+    _check("E4 route balance", ok,
+           f"3 seed max share={max(shares):.2f}（≤0.5 不塌缩），aux≈{sum(auxes) / 3:.3f}"
+           f"（均匀 ≈1，塌缩上界 E={cfg.moe_n_experts}）")
+
+
+def e5_param_account() -> None:
+    cfg = NanoConfig(vocab_size=65)
+    ffn = MoEFFN(cfg)
+    D, I, E, k = cfg.hidden_size, cfg.moe_intermediate, cfg.moe_n_experts, cfg.moe_top_k
+    total = sum(p.numel() for p in ffn.parameters())
+    ok = total == D * E + E * 3 * I * D
+    _check("E5 param account", ok,
+           f"总 {total:,} = router {D * E:,} + E·3·I·D {E * 3 * I * D:,}；"
+           f"激活 {D * E + k * 3 * I * D:,}（k={k}）vs dense 层 {3 * cfg.intermediate_size * D:,}"
+           "——总/激活两账分离（Mixtral 8x7B：46.5B/12.9B 同理）")
+
+
+def e6_topk_weight_semantics(device: str) -> None:
+    """手造 router logits：top-2 权重 = 全局 softmax 值（不重归一），输出只含最大两专家。"""
+    torch.manual_seed(43)
+    cfg = NanoConfig(vocab_size=65)
+    ffn = MoEFFN(cfg).to(device).eval()
+    D = cfg.hidden_size
+    x0 = torch.randn(1, 1, D, device=device)
+    g = torch.tensor([3.0, 1.0, 2.0, 0.5, 2.5, 0.2, 1.8, 0.8], device=device)  # E=8 互异
+    with torch.no_grad():
+        W = g.unsqueeze(1) * x0.reshape(1, D) / (x0.reshape(1, D) @ x0.reshape(D, 1))
+        ffn.router.weight.copy_(W)                      # 使 logits = W·x0 = g
+        out = ffn(x0).reshape(D)
+        probs = g.softmax(-1)
+        top2 = g.topk(2).indices
+        ref = torch.zeros(D, device=device)
+        for j in top2.tolist():                         # 只有 top-2 专家进入参考
+            h = F.linear(x0.reshape(1, D), ffn.w13[j])
+            gg, uu = h.chunk(2, dim=-1)
+            ref = ref + probs[j] * F.linear(F.silu(gg) * uu, ffn.w2[j]).reshape(D)
+    _check("E6 top-2 weight semantics", torch.allclose(out, ref, atol=1e-5),
+           f"max|d|={(out - ref).abs().max():.2e}（权重 = 全局 softmax 值 "
+           f"p[{top2.tolist()}]={[round(probs[j].item(), 3) for j in top2.tolist()]}，未重归一化）")
+
+
+def f1_gqa_flash_equals_naive(device: str) -> None:
+    torch.manual_seed(50)
+    cfg = NanoConfig(vocab_size=65)
+    attn = GQAAttention(cfg).to(device).eval()
+    B, T = 2, 200                                       # 200 = 3×64 + 8：尾块 8 行
+    h = torch.randn(B, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0).expand(B, -1)
+    with torch.no_grad():
+        a = attn(pos, h, attn_impl="naive")
+        f = attn(pos, h, attn_impl="flash")
+    _check("F1 gqa flash ≡ naive", torch.allclose(a, f, atol=1e-5),
+           f"T=200 尾块 8 行，max|d|={(a - f).abs().max():.2e}")
+
+
+def f2_mla_flash_equals_materialize(device: str) -> None:
+    torch.manual_seed(51)
+    cfg = NanoConfig(vocab_size=65)
+    attn = MLAAttention(cfg).to(device).eval()
+    B, T = 2, 200
+    h = torch.randn(B, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0).expand(B, -1)
+    with torch.no_grad():
+        m = attn(pos, h, attn_impl="materialize")
+        f = attn(pos, h, attn_impl="flash")
+    _check("F2 mla flash ≡ materialize", torch.allclose(m, f, atol=1e-5),
+           f"max|d|={(m - f).abs().max():.2e}（还原 k/v 后同一 flash_mha——执行策略与变体正交）")
+
+
+def f3_closeout_semantics(device: str) -> None:
+    cfg = NanoConfig(vocab_size=65)
+    pos = torch.zeros(1, 4, dtype=torch.long, device=device)
+    h = torch.randn(1, 4, cfg.hidden_size, device=device)
+    ok, detail = True, []
+    for name in ("kda", "swa_csa"):
+        attn = build_attention(name, cfg).to(device).eval()
+        try:
+            with torch.no_grad():
+                attn(pos, h, attn_impl="flash")
+            ok = False
+        except NotImplementedError as e:
+            ok = ok and "豁免" in str(e)
+            detail.append(f"{name} 报错含豁免理由")
+    _check("F3 closeout semantics", ok, f"{detail}（收口 = 每变体对 attn_impl 有明确答复）")
+
+
+def f4_memory_demo(device: str) -> None:
+    """显存账面演示（打印不作断言）：手工 softmax materialize [T,T] vs flash 分块。"""
+    if device != "cuda":
+        print("     [demo] F4 显存账面需 GPU，当前 cpu 跳过")
+        return
+    torch.manual_seed(52)
+    B, H, T, Dh = 1, 8, 1024, 32
+    q, k, v = (torch.randn(B, H, T, Dh, device=device) for _ in range(3))
+    scale = Dh ** -0.5
+
+    def peak(fn) -> float:
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        fn()
+        torch.cuda.synchronize()
+        return torch.cuda.max_memory_allocated() / 2 ** 20
+
+    def manual() -> None:
+        s = (q @ k.transpose(-2, -1)) * scale           # [B,H,T,T] materialize
+        s = s.masked_fill(torch.triu(torch.ones(T, T, dtype=torch.bool, device=device), 1), float("-inf"))
+        torch.softmax(s, -1) @ v
+
+    p_man = peak(manual)
+    p_fl = peak(lambda: flash_mha(q, k, v, scale=scale, is_causal=True, block_size=64))
+    print(f"     [demo] T=1024 手工 softmax materialize [T,T] = {p_man:.1f} MiB vs flash 分块 = {p_fl:.1f} MiB"
+          "（不作断言；峰值张量 = [B,H,T,C]，块上限 C=64 常量即「不 materialize」的代码级证据）")
+
+
 def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"selftest device={device}")
@@ -888,7 +1083,17 @@ def main() -> None:
     k7_decay_before_correct_demo(device)
     k8_state_constant(device)
     k9_prefix_independence(device)
-    print(f"\nall {len(_PASS)} checks passed (V1-V11 + M1-M7 + S1-S8 + K1-K9)")
+    e1_registry()
+    e2_dense_reference(device)
+    e3_scheme_a_equals_b(device)
+    e4_route_balance(device)
+    e5_param_account()
+    e6_topk_weight_semantics(device)
+    f1_gqa_flash_equals_naive(device)
+    f2_mla_flash_equals_materialize(device)
+    f3_closeout_semantics(device)
+    f4_memory_demo(device)
+    print(f"\nall {len(_PASS)} checks passed (V1-V11 + M1-M7 + S1-S8 + K1-K9 + E1-E6 + F1-F3)")
 
 
 if __name__ == "__main__":

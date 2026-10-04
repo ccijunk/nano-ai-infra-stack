@@ -5,6 +5,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from .config import NanoConfig
+from .flash_softmax import flash_mha
 from .norms import RMSNorm
 from .registry import AttentionLayer, KVOrganization, register_attention
 from .rotary import RotaryEmbedding
@@ -45,13 +46,16 @@ class GQAAttention(AttentionLayer):
         hidden_states: torch.Tensor,
         attn_impl: str = "naive",
     ) -> torch.Tensor:
-        if attn_impl != "naive":
-            raise NotImplementedError(f"attn_impl '{attn_impl}' 未实现（flash 归 T1e）")
+        if attn_impl not in ("naive", "flash"):
+            raise NotImplementedError(f"attn_impl '{attn_impl}' 未实现（gqa 支持 naive/flash——T1e 设计 §3）")
         B, T, _ = hidden_states.shape
         q = self.q_norm(self.q_proj(hidden_states).view(B, T, self.n_heads, self.head_dim))
         k = self.k_norm(self.k_proj(hidden_states).view(B, T, self.n_kv_heads, self.head_dim))
         v = self.v_proj(hidden_states).view(B, T, self.n_kv_heads, self.head_dim)
         q, k = self.rotary(positions, q, k)
         q, k, v = (t.transpose(1, 2) for t in (q, k, v))  # [B, heads, T, D]
-        o = F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=self.scale, enable_gqa=True)
+        if attn_impl == "flash":                          # flash = 执行策略（分块 online softmax），与变体正交
+            o = flash_mha(q, k, v, scale=self.scale, is_causal=True)
+        else:
+            o = F.scaled_dot_product_attention(q, k, v, is_causal=True, scale=self.scale, enable_gqa=True)
         return self.o_proj(o.transpose(1, 2).reshape(B, T, -1))

@@ -88,7 +88,10 @@ class KDAAttention(AttentionLayer):
         state: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> torch.Tensor:
         if attn_impl != "naive":
-            raise NotImplementedError(f"attn_impl '{attn_impl}' 未实现（递归即唯一实现）")
+            raise NotImplementedError(
+                f"attn_impl '{attn_impl}' 未实现（KDA 豁免 flash：递归模型无 softmax，"
+                "无 N×N 可省——收口见 T1e 设计 §3）"
+            )
         B, T, _ = hidden_states.shape
         H, dk, K = self.n_heads, self.head_dim, self.kernel
         C = H * dk
