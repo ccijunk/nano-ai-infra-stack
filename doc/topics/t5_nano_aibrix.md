@@ -12,7 +12,7 @@ PLAN T5 全量 = gateway + engine registry + routing + autoscaler + /metrics + �
 | 分期 | 内容 | 验证级 |
 |---|---|---|
 | **1（本次）** | 路由决策核 + autoscaler 决策核 + Prometheus 文本解析 + **mock engine（C2 stub，纯 stdlib）**；全部纯 Python 无第三方依赖 | **LV1-a**（`base:torch-cu13-py312`，已存在） |
-| 2 | HTTP 编排层（FastAPI 转发 + 重试/failover + 网关自身 /metrics 导出）+ L2 镜像构建 | LV1-b（`gateway:t5`）——**阻塞于 root 线落盘 `base:py312-slim`**（C4 §3「T5 前落盘」尚未交付，platform 线不得代写 `docker/`） |
+| 2 | HTTP 编排层（FastAPI 转发 + 重试/failover + 网关自身 /metrics 导出）+ L2 镜像构建 | LV1-b（`gateway:t5`）——**已完成（2026-10-04，platform/002）**：34 passed，容器内 LV1-b 判绿 |
 | 3 | minikube 部署（gateway Deployment + mock engine×2 + autoscaler 接 K8s API）+ scale-to-zero 演示 | LV2（`deploy/cluster/gateway/`，platform 线写域） |
 
 **分期 1 的关键设计约束：决策逻辑零依赖**。路由策略、autoscaler 公式、指标解析全部用纯标准库写成独立模块——这正是 C5 LV1-a 的资格条件，同时镜像 aibrix 本身的分层（算法在 `algorithms/*.go` 是纯函数，HTTP/K8s 编排在外层）。fastapi/httpx/prometheus_client 只出现在分期 2 的薄适配层。
