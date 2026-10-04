@@ -23,7 +23,13 @@ FROM ${BASE}
 #   download-r2.pytorch.org 0.2 MB/s；pypi.nvidia.com ReadTimeout ← 首次构建即因此失败
 ARG PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
 
-RUN apt-get update && apt-get install -y --no-install-recommends python3.12 python3-pip \
+# python3.12：基座（cuda:13.0.1-base-ubuntu24.04）不带解释器，必须 apt —— 慢的根因是它默认连
+# archive.ubuntu.com，改成 TUNA（同容器内实测 8.94 MB/s，见上）。ubuntu24.04 用 deb822 格式，
+# 源文件是 /etc/apt/sources.list.d/ubuntu.sources（不是 /etc/apt/sources.list）。
+RUN sed -i -e 's|http://archive.ubuntu.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+           -e 's|http://security.ubuntu.com/ubuntu|http://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+           /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update && apt-get install -y --no-install-recommends python3.12 python3-pip \
     && rm -rf /var/lib/apt/lists/*
 
 # 为什么 torch 必须是 `+cu130`：PyPI 上的 torch 2.9.1 是 cu12.8 构建（依赖 nvidia-*-cu12），
@@ -39,9 +45,11 @@ RUN pip3 install --break-system-packages --no-cache-dir \
       torch==2.9.1+cu130 \
     && rm -rf /wheels
 
+# pytest：C5 裁决③——高频依赖进 base，装一次全栈 L2 继承（挂载即测）；
+# 不放各 L2（重复决策面）。层序在 torch 之后：pin 变更才重建本层。
 RUN pip3 install --break-system-packages --no-cache-dir --index-url ${PIP_INDEX} \
       --retries 10 --timeout 180 \
-      safetensors numpy hatchling
+      safetensors numpy hatchling pytest
 
 # 自检（C4 §6）：
 #   docker run --rm nano-stack/base:torch-cu13-py312 \

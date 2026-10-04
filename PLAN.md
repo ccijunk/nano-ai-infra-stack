@@ -1,6 +1,6 @@
 # nano-ai-infra-stack · Nano AI Infra 全栈计划
 
-> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**；2026-10-03 另立 **C4 镜像契约**（root/012）：单 base `torch 2.9.1+cu130` 统一四组件，base 归属迁至 `docker/`。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。
+> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**；2026-10-03 另立 **C4 镜像契约**（root/012）：单 base `torch 2.9.1+cu130` 统一四组件，base 归属迁至 `docker/`；2026-10-04 另立 **C5 验证契约**（root/014）：大依赖单例共享 + 两级验证（LV1 容器内挂载 / LV2 minikube），作废本机 `uv run`。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。
 
 ## 目标
 
@@ -17,7 +17,7 @@ nano-deepspeed (训练) → nano_model (权重) → nano-vllm / mini-sglang (推
 
 ## 进度甘特图（依赖 DAG）
 
-> 天数 = 计划节奏跨度（跟踪用，非承诺）。**并行分支 = 技术就绪**（T1a 契约冻结后四线只依赖契约）——**线 = 甘特图 section，一 agent 一线，记录按线分目录**（root/005 协议）；执行纪律 = 线内一次一个 Topic。真串行边仅三条：T1a→全部（C1/C2/C3 契约冻结）、T0b→T2/T5/T6（minikube 交付形态）、全部镜像→T6。**C4 镜像契约不构成串行边**（构建期对齐，非代码依赖）。GitHub 渲染 mermaid。
+> 天数 = 计划节奏跨度（跟踪用，非承诺）。**并行分支 = 技术就绪**（T1a 契约冻结后四线只依赖契约）——**线 = 甘特图 section，一 agent 一线，记录按线分目录**（root/005 协议）；执行纪律 = 线内一次一个 Topic。真串行边仅三条：T1a→全部（C1/C2/C3 契约冻结）、T0b→T2/T5/T6（minikube 交付形态）、全部镜像→T6。**C4 镜像契约与 C5 验证契约均不构成串行边**（构建期/流程对齐，非代码依赖）。GitHub 渲染 mermaid。
 
 ```mermaid
 gantt
@@ -30,6 +30,7 @@ gantt
     T1a 核心切片+冻结 C1/C3              :done, t1a, after t0a, 5d
     冻结 C2 server 契约（v1.2 sign-off）   :done, crit, c, after t1a, 1d
     C4 镜像契约+共享 base（docker/）      :done, c4, after c, 1d
+    C5 验证契约（大依赖单例共享）          :done, c5, after c4, 1d
 
     section 训练线
     minikube+GPU透传+time-slicing        :done, t0b, after t0a, 1d
@@ -57,15 +58,16 @@ gantt
 ## 设计原则
 
 1. **GPU-first, tiny scale**：nano model ≈ 2 层 decoder-only transformer, d_model=128, char-level tokenizer——RTX 3050 Ti Laptop（4GB VRAM）全栈可跑，CPU 作 fallback；device 用 `DEVICE = "cuda" if torch.cuda.is_available() else "cpu"` 一处定义。
-2. **每个 nano-\* 独立可运行**：`uv run python` 直接跑，带 assert 验证（scratch 纪律）。
+2. **每个 nano-\* 独立可运行**：带 assert 验证（scratch 纪律）；执行按 C5 在容器里跑（`docker run ... pytest`），宿主不装项目依赖（2026-10-04 C5 修订，作废 `uv run`）。
 3. **概念忠实 + 证据**：每个核心机制标注对应真实源码位置（repos/vllm、repos/sglang、repos/aibrix），讲解遵守 training-loop T6（证据优先）/ T7（术语纪律）/ R4（公式机器验证）。
 4. **引擎以契约对齐**：nano-vllm 与 mini-sglang 各自 fork 开发，通过同一权重格式（T1 safetensors）+ 同一 server 契约（OpenAI API + /metrics）对齐——对比聚焦 scheduler / cache 层行为，不追求代码级共享。
 5. **工作流**：project-loop 四步（DESIGN → IMPLEMENT → VERIFY → RECORD+COMMIT），以 `.pi/skills/project-loop/SKILL.md` 为准；每 Topic 实现前先写设计文档。
 6. **形态保真（2026-10-01 事故沉淀）**：nano 砍的是复杂度，不是部署形态——组件必须以其真实运行形态存在（AIBrix = K8s-native，MindSpeed = 并行训练）。机制可以缩小规模，形态不能降级为 stub。
 7. **有消费者原则（2026-10-02 MoE 讨论沉淀；来源：YAGNI 通用工程原则的转述，非仓库既有成文规则）**：新增机制必须有下游消费者（T2–T6 链路中有人用它），防 dead code。**适用边界**：它约束的是「没人消费的代码」，不是「值得学的新知识」——当学习价值与链路自洽冲突时，求职学习目标优先（同日 MoE 裁决案例：误用此原则拒绝 MoE，被纠正）。
 8. **有上游则 fork，无上游则 folder（2026-10-02 仓库结构决策）**：有 nano 级上游仓库的组件 → fork 到 ccijunk（GitHub）→ submodule 进 stack → fork-and-modify（改进 commit 历史 = 作品集证据）；无上游的组件 → stack 内建 folder 从零写。生产级参照（harness `repos/`）永远只读、归属 harness，不进 stack。
-9. **镜像交付 + 声明式编排（2026-10-02 决策）**：每个组件的交付单元是容器镜像（各带 Dockerfile）；Python 文件只承担开发迭代与仓库自测（uv run scratch 纪律不变）。编排走声明式 K8s YAML（deploy/），测试脚本与压测工具源码在 demos/（构建压测镜像跑 Job），不用 python 胶水脚本串流程。
+9. **镜像交付 + 声明式编排（2026-10-02 决策）**：每个组件的交付单元是容器镜像（各带 Dockerfile）；Python 文件只承担开发迭代与仓库自测（自测按 C5 在容器内跑）。编排走声明式 K8s YAML（deploy/），测试脚本与压测工具源码在 demos/（构建压测镜像跑 Job），不用 python 胶水脚本串流程。
 10. **目录连字符，包名下划线（2026-10-02 决策）**：folder 组件目录名统一连字符（nano-model/、nano-aibrix/），内部包名保留 Python import 硬约束的下划线（src layout：`src/nano_model/`）；fork 目录保持上游原名。
+11. **大依赖单例共享（2026-10-04 C5 契约，用户裁决）**：cuda / torch / flash-attn / dataset 等 GB 级 artifact 全栈一份拷贝，经分层（base 镜像）、挂载（`.cache/`）、CDI、wheel 缓存共享，禁止复制；验证只发生在容器/集群（VERIFY 命令以 `docker run` / `minikube` 开头）。反例教材：`verify:gpu` 自带 torch（6.92 GB，复制事故，已裁决重建到 base）。
 
 ## 仓库结构（2026-10-02 重构）
 
@@ -131,7 +133,7 @@ training-ai-infra/                     # harness（本仓库）
 - 改造点：接 T1 nano_model 的 dataloader / loss / optimizer loop + training loop（gradient accumulation）；checkpoint save/resume（含 optimizer state 与 RNG state，落 PV）；TP（Megatron 列切/行切）与 minikube K8s Job 双 pod 形态。训练语料：**tiny-shakespeare**（~1MB 公开语料，char-level，与 T1 tokenizer 对齐；2026-10-02 复审补）。
 - **TP / ZeRO（torch.distributed 双形态，主线）**：同一份代码两种运行形态——① 本地单进程模拟（开发迭代快，world_size=1 切分逻辑验证）；② minikube K8s Job 双 pod 真分布式（torchrun --nproc_per_node=2，gloo CPU backend，真 all-reduce）——TP 列切/行切与 ZeRO stage 1（优化器状态分区）/ stage 2（+梯度分区）在真分布式下运行；nano 模型足够小，CPU pod 可承受；stage 3 / offload 不做。
 - 验证：loss 单调下降；resume 后 loss 曲线与不中断训练一致；TP 模拟前向与单卡前向数值一致；ZeRO stage1/2 分区训练与不分区 loss 曲线一致，内存账对得上理论分区收益；**双 pod 真分布式与本地单进程模拟输出一致**。
-- 工作流：debug 本地（uv run 秒级迭代）；交付 = trainer 镜像跑 minikube K8s Job（torchrun）——对应真实生产形态（MindSpeed 生产 = K8s + torchrun/Volcano 多 pod）。
+- 工作流：debug 迭代走 C5 LV1（容器内挂载跑 pytest，秒级）；交付 = trainer 镜像跑 minikube K8s Job（torchrun）——对应真实生产形态（MindSpeed 生产 = K8s + torchrun/Volcano 多 pod）。
 - 源码映射：分布式 checkpoint 思想对照 MindSpeed/Megatron（异步非阻塞、分层持久化、掉电一致性——已往学过概念的落地）；TP 切分对照 Megatron 列并行/行并行 Linear。
 - 上游基座：**zv1131860787/nano-deepspeed**（教学版 ZeRO：stage 0/1/2，附与官方 2/8 卡实测对比数据；无 ZeRO-3/offload）——fork 后在其上加 TP 与 K8s Job 形态；TP 参照为 Megatron 列/行并行；MindSpeed 本体（Megatron-on-NPU 适配层）无 nano 化，仅作概念映射（2026-10-02 更名：nano_mindspeed → nano-deepspeed，名实相符）。
 - **Stretch（T2c）**：训练 MoE 配置（T1 的 nano MoE-FFN）——load balancing loss 落地，观察路由分布随训练变化；对照 MindSpeed/Megatron 专家并行（EP，expert parallelism）概念（阅读映射，不做真 EP）。
@@ -200,6 +202,6 @@ training-ai-infra/                     # harness（本仓库）
 
 project mode 纪律：**`.pi/skills/project-loop/SKILL.md` 为准**（已建 skill，AGENTS.md 规则 4 已接线）。摘要：
 
-1. 每 Topic 四步（**线内一次一个 Topic，线间并行**——线 = 甘特图 section：root/train/variants/engine/platform，协议见 project-loop skill）：**设计**（`doc/topics/{topic}.md`：接口 + 验证标准 + 源码映射，先行）→ **实现**（代码 + assert/pytest，nano-* 独立可运行）→ **跑通**（按 Topic 部署形态：本机 `uv run` 或 minikube；验证标准全过才算完）→ **记录+提交**（`impl-record/{track}/{n}_{topic}.md`，n = 该线目录最大编号 + 1，只记决策与意外；先记录后 commit，顺序不可反）。PLAN.md = root 线写域；线 agent 在自家记录声明完成，集成方批量回写甘特图。
+1. 每 Topic 四步（**线内一次一个 Topic，线间并行**——线 = 甘特图 section：root/train/variants/engine/platform，协议见 project-loop skill）：**设计**（`doc/topics/{topic}.md`：接口 + 验证标准 + 源码映射，先行）→ **实现**（代码 + assert/pytest，nano-* 独立可运行）→ **跑通**（按 C5 两级：LV1 容器内挂载 / LV2 minikube，禁止跳级；验证标准全过才算完）→ **记录+提交**（`impl-record/{track}/{n}_{topic}.md`，n = 该线目录最大编号 + 1，只记决策与意外；先记录后 commit，顺序不可反）。PLAN.md = root 线写域；线 agent 在自家记录声明完成，集成方批量回写甘特图。
 2. 改动前先读该 Topic 设计文档。
 3. 讲解属教学行为，按需触发 training-loop——支线工具，随时插拔，不占主循环。

@@ -14,7 +14,7 @@
 - **R1 按变更频率分层**：代码改动只重建 L2（~1 min）；L1 只在 pin 变更时重建（layer cache 兜住）。
 - **R2 base 共享判据** = 三元组 **(CUDA runtime, torch, python) 全兼容** 才共享；不兼容才裂 base，裂 base 的成本 = 多一次 torch 下载（一次性）。
 - **R3 需要 nvcc 的东西走多阶段**：`devel` 阶段构建 → 产出 wheel → 复制进 runtime 层；runtime 层不装编译器。
-- **R4 构建上下文恒为 stack 根**：`docker build -f <组件>/Dockerfile -t <tag> .`（path dependency 要求 `nano-model` 与组件同上下文）。根 `.dockerignore` 统一裁剪。
+- **R4 构建上下文**：L2 组件镜像恒为 **stack 根**（path dependency 要求 `nano-model` 与组件同上下文；根 `.dockerignore` 统一裁剪）。**L1 基座例外**——上下文 = `docker/`（只吃 `wheels/`），避免 612 MB 轮子拖慢各线的 L2 构建。
 - **R5 交付**：本地 `docker build` + `minikube -p nano-stack image load <tag>`，**无 registry**。
 - **R6 镜像自证**：每个镜像带一条可执行的 import/前向自检（§6），CI/人工凭它判绿。
 - **R7 归属**：共享基座不归任何组件线。`docker/` 是 root 线写域，其余线只读。
@@ -46,7 +46,7 @@
 
 | tag | FROM | 附加内容 | 线 |
 |---|---|---|---|
-| `nano-stack/base:torch-cu13-py312` | cuda 13.0.1-base | py3.12 · torch 2.9.1(cu130) · safetensors · numpy · hatchling | root |
+| `nano-stack/base:torch-cu13-py312` | cuda 13.0.1-base | py3.12 · torch 2.9.1(cu130) · safetensors · numpy · hatchling · pytest（C5 裁决③） | root |
 | `nano-stack/base:py312-slim` | `python:3.12-slim` | —（无 CUDA，T5 前落盘） | root |
 | `nano-stack/train:t2` | torch base | `nano-model` + `nano-deepspeed`（`--no-deps --no-build-isolation` 装 path dep） | train |
 | `nano-stack/engine:vllm` | torch base | flash-attn（§4）· transformers 4.56–4.57.3 · xxhash · nano-vllm | engine |
@@ -98,3 +98,4 @@
 | 版本 | 日期 | 变更 |
 |---|---|---|
 | 1 | 2026-10-03 | 初版：单 base torch 2.9.1+cu130 统一四组件；base 归属迁至 `docker/`；FA 三层策略 |
+| 1.1 | 2026-10-04 | base 加 `pytest`（C5 裁决③：高频依赖进 base，挂载即测）；R4 澄清 L1 构建上下文 = `docker/`（L2 仍为 stack 根） |

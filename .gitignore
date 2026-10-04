@@ -1,3 +1,9 @@
 __pycache__/
 *.pyc
 .venv/
+
+# 预取 wheel 缓存（宿主下载、Dockerfile.base COPY 进镜像离线安装，不入库）
+docker/wheels/
+
+# 运行期缓存（HF tokenizer/模型等；LV1 验证时挂载进容器离线使用，不入库）
+.cache/
