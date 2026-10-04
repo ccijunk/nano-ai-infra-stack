@@ -25,6 +25,7 @@ from .model import NanoModel
 from .norms import RMSNorm
 from .registry import build_attention, build_ffn, register_attention, registered
 from .rotary import RotaryEmbedding
+from .swa_csa import CSA2Pool, SWACSAAttention
 from .tokenizer import CharTokenizer
 
 CORPUS_URL = "https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt"
@@ -135,14 +136,14 @@ def v5_rope_invariance(device: str) -> None:
 def v6_registry() -> None:
     cfg = NanoConfig(vocab_size=65)
     a, f = registered()
-    _check("V6 registry listing", a == ["gqa", "mla"] and f == ["dense"], f"{a}/{f}")
+    _check("V6 registry listing", a == ["gqa", "mla", "swa_csa"] and f == ["dense"], f"{a}/{f}")
     ok = (
         isinstance(build_attention("gqa", cfg), GQAAttention)
         and isinstance(build_attention("mla", cfg), MLAAttention)
         and isinstance(build_ffn("dense", cfg), DenseFFN)
     )
     try:
-        build_attention("swa", cfg)  # T1c 尚未注册 → KeyError
+        build_attention("swa", cfg)  # 未注册名字 → KeyError（swa_csa 已注册，探针用 'swa'）
         ok = False
     except KeyError:
         pass
@@ -388,6 +389,263 @@ def m7_bf16_absorption_penalty(device: str, attn: MLAAttention, fp32_diff: float
            f"bf16 max|d|={bf16_diff:.2e} vs fp32 {fp32_diff:.2e}（吸收放大低精度误差）")
 
 
+# ---------------- T1c · SWA+CSA（doc/topics/t1c_swa_csa.md §4） ----------------
+
+
+def s1_registry() -> None:
+    a, _ = registered()  # 包导入已触发注册副作用
+    cfg = NanoConfig(vocab_size=65)
+    attn = build_attention("swa_csa", cfg)
+    org = SWACSAAttention.kv_org
+    ok = (
+        "swa_csa" in a
+        and isinstance(attn, SWACSAAttention)
+        and org.pools == 2
+        and org.per_token_bytes(cfg) == 320  # swa 256 + cmp 折算 64
+        and org.layout == "swa_window+cmp_block"
+    )
+    try:
+        SWACSAAttention(cfg, mode="bogus")  # 非法 mode → ValueError
+        ok = False
+    except ValueError:
+        pass
+    try:
+        SWACSAAttention(cfg, mode="reindex")  # 缺 pool → ValueError
+        ok = False
+    except ValueError:
+        pass
+    _check("S1 registry+kv_org", ok, f"pools=2 per_token/layer={org.per_token_bytes(cfg)}B (swa 256 + cmp 64)")
+
+
+def s2_window_semantics(device: str) -> None:
+    torch.manual_seed(20)
+    cfg = NanoConfig(vocab_size=65, csa_topk=0)  # 纯 SWA：topk=0 跳过选择
+    attn = SWACSAAttention(cfg).to(device).eval()
+    T = 48
+    h = torch.randn(1, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0)
+    with torch.no_grad():
+        base = attn(pos, h)
+        h2 = h.clone()
+        h2[0, 8] += torch.randn_like(h2[0, 8])  # token 8 在行 ≥ 40 的窗口外
+        pert = attn(pos, h2)
+    ok = torch.equal(base[0, 40:], pert[0, 40:]) and not torch.allclose(base[0, 10], pert[0, 10])
+    _check("S2 window semantics", ok, "改 token 8：行 40+ bitwise 不变（全量因果下必变），窗口内行 10 变")
+
+
+def s3_indexer_topk(device: str) -> tuple[SWACSAAttention, torch.Tensor, torch.Tensor, torch.Tensor]:
+    torch.manual_seed(21)
+    cfg = NanoConfig(vocab_size=65)  # topk=16, ratio=4
+    attn = SWACSAAttention(cfg).to(device).eval()
+    B, T = 2, 128  # 32 块 > topk=16：选择真实生效；行 0-62 候选 < topk 自然截断
+    h = torch.randn(B, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0).expand(B, -1)
+    with torch.no_grad():
+        out = attn(pos, h)
+    # 参考选择：同源 einsum 分数 + torch.topk（非 argsort，防同源循环论证）
+    k_cmp, _ = attn._compress_blocks(h, pos)
+    nb = k_cmp.shape[1]
+    qf = attn._iq(pos, h)
+    scores = torch.einsum("btd,bnd->btn", qf, k_cmp.reshape(B, nb, -1)) * attn.i_scale
+    end = torch.arange(nb, device=device) * attn.ratio + attn.ratio - 1
+    scores = scores.masked_fill(~(end.view(1, 1, nb) <= pos.unsqueeze(2)), float("-inf"))
+    ref_topk = torch.topk(scores, min(attn.topk, nb), dim=-1).indices
+    got_idx, got_valid = attn._dbg["cmp_idx"], attn._dbg["cmp_valid"]
+    ok = True
+    for b in range(B):  # 只比较选中的有效块集合（-inf 平票不比较）
+        for i in range(T):
+            g = set(got_idx[b, i][got_valid[b, i]].tolist())
+            r = set(ref_topk[b, i][scores[b, i, ref_topk[b, i]] > float("-inf")].tolist())
+            ok = ok and g == r
+    _check("S3 indexer top-k", ok, f"T={T} 32 块 ≥ topk=16，逐行选中集合一致（行 0-62 自然截断）")
+    return attn, h, pos, out
+
+
+def s4_union_softmax_lse(device: str, attn: SWACSAAttention, h: torch.Tensor,
+                         pos: torch.Tensor, out: torch.Tensor) -> None:
+    """参考实现：SWA 子集局部 softmax + cmp 子集局部 softmax → log-sum-exp 重缩放合并。"""
+    B, T, _ = h.shape
+    device = h.device
+    with torch.no_grad():
+        q, k, v = attn._qkv(pos, h)
+        k_cmp, v_cmp = attn._compress_blocks(h, pos)
+        nb = k_cmp.shape[1]
+        rep = attn.n_heads // attn.n_kv_heads
+        qh = q.transpose(1, 2)                                       # [B,H,T,Dh]
+        k_rep = k.repeat_interleave(rep, dim=2).transpose(1, 2)      # [B,H,T,Dh]
+        v_rep = v.repeat_interleave(rep, dim=2).transpose(1, 2)
+        row = torch.arange(T, device=device).view(T, 1)
+        col = torch.arange(T, device=device).view(1, -1)
+        band = (col <= row) & (row - col < attn.window)
+        s_w = (qh @ k_rep.transpose(-2, -1) * attn.scale).masked_fill(~band, float("-inf"))
+        l_w = torch.logsumexp(s_w, dim=-1)
+        o_w = torch.softmax(s_w, dim=-1) @ v_rep
+        idx, vmask = attn._dbg["cmp_idx"], attn._dbg["cmp_valid"]    # [B,T,topk]
+        P = idx.shape[-1]
+        k_sel = attn._gather_cmp(k_cmp.reshape(B, nb, -1), idx, P, T)
+        v_sel = attn._gather_cmp(v_cmp.reshape(B, nb, -1), idx, P, T)
+        k_sel = k_sel.repeat_interleave(rep, dim=3).permute(0, 3, 1, 2, 4)  # [B,H,T,P,Dh]
+        v_sel = v_sel.repeat_interleave(rep, dim=3).permute(0, 3, 1, 2, 4)
+        s_c = (torch.einsum("bhtd,bhtpd->bhtp", qh, k_sel) * attn.scale)
+        s_c = s_c.masked_fill(~vmask.unsqueeze(1), float("-inf"))
+        l_c = torch.logsumexp(s_c, dim=-1)                           # 空 cmp 行 = -inf
+        o_c = torch.nan_to_num(torch.einsum("bhtp,bhtpd->bhtd", torch.softmax(s_c, dim=-1), v_sel))
+        # LSE 重缩放合并（分块计算、数学一次归一）
+        m = torch.maximum(l_w, l_c)
+        l = torch.log(torch.exp(l_w - m) + torch.exp(l_c - m))
+        o = (o_w * torch.exp(l_w - m).unsqueeze(-1)
+             + o_c * torch.exp(l_c - m).unsqueeze(-1)) / torch.exp(l).unsqueeze(-1)
+        ref = attn.o_proj(o.transpose(1, 2).reshape(B, T, -1))
+    _check("S4 union softmax ≡ LSE merge", torch.allclose(out, ref, atol=1e-5),
+           f"max|d|={(out - ref).abs().max():.2e}（单次 softmax 分母 = 全可见集合）")
+    with torch.no_grad():  # 错误示范（打印不断言）：两次子 softmax 各自归一后直接相加
+        wrong = attn.o_proj((o_w + o_c).transpose(1, 2).reshape(B, T, -1))
+    print(f"     [demo] 两次子 softmax 直接相加（错误）max|d| = {(out - wrong).abs().max():.2e}")
+
+
+def s5_append_decode(device: str) -> None:
+    torch.manual_seed(22)
+    cfg = NanoConfig(vocab_size=65)
+    attn = SWACSAAttention(cfg).to(device).eval()
+    T = 96  # 24 块 > topk=16
+    h = torch.randn(1, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0)
+    with torch.no_grad():
+        full = attn(pos, h)
+        ck = cv = None
+        kcmp_l: list[torch.Tensor] = []
+        vcmp_l: list[torch.Tensor] = []
+        ok = True
+        for t in range(T):
+            if (t + 1) % attn.ratio == 0:  # 块满即算（调用方职责，偏差③）
+                blk = slice(t + 1 - attn.ratio, t + 1)
+                kc, vc = attn._compress_blocks(h[:, blk], pos[:, blk])
+                kcmp_l.append(kc)
+                vcmp_l.append(vc)
+            swa = (ck, cv) if ck is not None else (
+                torch.empty(1, 0, cfg.n_kv_heads, cfg.head_dim, device=device),
+                torch.empty(1, 0, cfg.n_kv_heads, cfg.head_dim, device=device),
+            )
+            cmp_c = (torch.cat(kcmp_l, dim=1), torch.cat(vcmp_l, dim=1)) if kcmp_l else None
+            step = attn(pos[:, t:t + 1], h[:, t:t + 1], swa_cache=swa, cmp_cache=cmp_c)
+            ok = ok and torch.allclose(step, full[:, t:t + 1], atol=1e-5)
+            _, wk, wv = attn._qkv(pos[:, t:t + 1], h[:, t:t + 1])  # cache 存归一化+旋转后形态
+            ck = wk if ck is None else torch.cat([ck, wk], dim=1)[:, -attn.window:]  # 超 W 弃头
+            cv = wv if cv is None else torch.cat([cv, wv], dim=1)[:, -attn.window:]
+    _check("S5 append decode", ok, f"{T} 步滚动窗口+块满即算 ≡ full forward")
+
+
+def s6_decode_read_constant(device: str) -> None:
+    torch.manual_seed(23)
+    cfg = NanoConfig(vocab_size=65)
+    attn = SWACSAAttention(cfg).to(device).eval()
+    totals, widths = [], []
+    with torch.no_grad():
+        for N in (64, 128):  # 块数 16/32 均 ≥ topk=16
+            h = torch.randn(1, N + 1, cfg.hidden_size, device=device)
+            pos = torch.arange(N + 1, device=device).unsqueeze(0)
+            attn(pos[:, :N], h[:, :N])  # prefill
+            _, k, v = attn._qkv(pos[:, :N], h[:, :N])
+            kc, vc = attn._compress_blocks(h[:, :N], pos[:, :N])
+            attn(pos[:, N:], h[:, N:],
+                 swa_cache=(k[:, -attn.window:], v[:, -attn.window:]),
+                 cmp_cache=(kc, vc))
+            totals.append(attn._dbg["win_cols"] + attn._dbg["cmp_cols"])
+            widths.append(attn._dbg["scoring_width"])
+    _check("S6 decode read constant", totals == [48, 48],
+           f"N=64/128 每步读 {totals[0]} 条 × 256B = {totals[0] * 256}B 常数"
+           f"（打分宽度 {widths} 随池增长，读取不变）")
+
+
+def _ref_gather_attention(attn: SWACSAAttention, h: torch.Tensor, pos: torch.Tensor,
+                          k_cmp: torch.Tensor, v_cmp: torch.Tensor,
+                          cmp_idx: torch.Tensor, cmp_valid: torch.Tensor) -> torch.Tensor:
+    """同语义参考实现：band mask + 逐行 gather cmp 列 + 单 softmax（向量化；手工 softmax 非 SDPA，防同源循环论证）。"""
+    B, T, _ = h.shape
+    device = h.device
+    with torch.no_grad():
+        q, k, v = attn._qkv(pos, h)
+        rep = attn.n_heads // attn.n_kv_heads
+        qh = q.transpose(1, 2)
+        k_rep = k.repeat_interleave(rep, dim=2).transpose(1, 2)
+        v_rep = v.repeat_interleave(rep, dim=2).transpose(1, 2)
+        row = torch.arange(T, device=device).view(T, 1)
+        col = torch.arange(T, device=device).view(1, -1)
+        band = (col <= row) & (row - col < attn.window)
+        s_raw = (qh @ k_rep.transpose(-2, -1) * attn.scale).masked_fill(~band, float("-inf"))
+        nb = k_cmp.shape[1]
+        P = cmp_idx.shape[-1]
+        if P:
+            k_sel = attn._gather_cmp(k_cmp.reshape(B, nb, -1), cmp_idx, P, T)
+            v_sel = attn._gather_cmp(v_cmp.reshape(B, nb, -1), cmp_idx, P, T)
+            k_sel = k_sel.repeat_interleave(rep, dim=3).permute(0, 3, 1, 2, 4)  # [B,H,T,P,Dh]
+            v_sel = v_sel.repeat_interleave(rep, dim=3).permute(0, 3, 1, 2, 4)
+            s_cmp = (torch.einsum("bhtd,bhtpd->bhtp", qh, k_sel) * attn.scale)
+            s_cmp = s_cmp.masked_fill(~cmp_valid.unsqueeze(1), float("-inf"))
+            p = torch.softmax(torch.cat([s_raw, s_cmp], dim=-1), dim=-1)        # 单次 softmax
+            o = p[..., :T] @ v_rep + torch.einsum("bhtp,bhtpd->bhtd", p[..., T:], v_sel)
+        else:
+            o = torch.softmax(s_raw, dim=-1) @ v_rep
+        return attn.o_proj(o.transpose(1, 2).reshape(B, T, -1))
+
+
+def s7_csa2_reindex(device: str):
+    torch.manual_seed(24)
+    cfg = NanoConfig(vocab_size=65)  # pool=64, topk=16
+    pool = CSA2Pool()
+    l1 = SWACSAAttention(cfg, mode="full", pool=pool).to(device).eval()
+    l2 = SWACSAAttention(cfg, mode="reindex", pool=pool).to(device).eval()
+    B, T = 1, 512  # 128 块 > pool=64 > topk=16；CSA2 在 prefill 侧演示
+    h = torch.randn(B, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0)
+    with torch.no_grad():
+        l1(pos, h)
+        kc, vc = l1._compress_blocks(h, pos)  # 128 块（与 l1 内部 bitwise 同：块内顺序无关）
+        out2 = l2(pos, h, cmp_cache=(kc, vc))  # reindex：复用前层池，自己的 Q 池内重打分
+    pi, ti = pool.pool_indices, pool.topk_indices
+    nb = kc.shape[1]
+    ok = torch.equal(ti, pi[:, :, : ti.shape[-1]])  # ① topk = pool 前缀（结构保证 ⊆）
+    member = torch.zeros(B, T, nb, dtype=torch.bool, device=device)
+    member.scatter_(dim=-1, index=pi, src=torch.ones_like(pi, dtype=torch.bool))
+    l2idx, l2val = l2._dbg["cmp_idx"], l2._dbg["cmp_valid"]
+    ok = ok and bool(member.gather(-1, l2idx)[l2val].all())  # ① Reindex 选中 ⊆ pool
+    ok = ok and l1._dbg["scoring_width"] == 128 and l2._dbg["scoring_width"] == 64  # ③ O(N)→O(pool)
+    ref = _ref_gather_attention(l2, h, pos, kc, vc, l2idx, l2val)  # ② 数值
+    ok = ok and torch.allclose(out2, ref, atol=1e-5)
+    _check("S7 CSA2 reindex", ok,
+           f"T={T} 打分 {l1._dbg['scoring_width']}→{l2._dbg['scoring_width']}（O(N)→O(pool)），"
+           f"选中⊆池，max|d|={(out2 - ref).abs().max():.2e}")
+    with torch.no_grad():  # ④ 近似性演示（打印不断言）
+        qf = l2._iq(pos, h)
+        s_glob = torch.einsum("btd,bnd->btn", qf, kc.reshape(B, nb, -1)) * l2.i_scale
+        end = torch.arange(nb, device=device) * l2.ratio + l2.ratio - 1
+        s_glob = s_glob.masked_fill(~(end.view(1, 1, nb) <= pos.unsqueeze(2)), float("-inf"))
+        g16 = torch.topk(s_glob, 16, dim=-1).indices
+        g16v = s_glob.gather(-1, g16) > float("-inf")
+        overlap = sum(
+            len(set(g16[b, i][g16v[b, i]].tolist()) & set(l2idx[b, i][l2val[b, i]].tolist()))
+            for b in range(B) for i in range(T)
+        )
+    print(f"     [demo] layer-2 全局 top-16 与池内 top-16 平均重叠 {overlap / (B * T):.1f}/16"
+          f"（候选池是近似过滤，召回取决于跨层分数相关性——V4.1 取 32× 大池的原因）")
+    return pool, kc, vc, h, pos
+
+
+def s8_csa2_reuse(device: str, pool: CSA2Pool, kc: torch.Tensor, vc: torch.Tensor,
+                  h: torch.Tensor, pos: torch.Tensor) -> None:
+    cfg = NanoConfig(vocab_size=65)
+    l3 = SWACSAAttention(cfg, mode="reuse", pool=pool).to(device).eval()
+    with torch.no_grad():
+        out3 = l3(pos, h, cmp_cache=(kc, vc))
+    ok = (
+        torch.equal(l3._dbg["cmp_idx"], pool.topk_indices)  # 索引 bitwise 复用
+        and l3._dbg["scoring_width"] == 0                    # 零打分
+    )
+    ref = _ref_gather_attention(l3, h, pos, kc, vc, pool.topk_indices, l3._dbg["cmp_valid"])
+    ok = ok and torch.allclose(out3, ref, atol=1e-5)
+    _check("S8 CSA2 reuse", ok, "索引 bitwise == layer-1 top-k，零打分（scoring_width=0），输出 ≡ 同索引 gather 注意力")
+
+
 def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"selftest device={device}")
@@ -410,7 +668,15 @@ def main() -> None:
     m6_kv_accounting()
     m6b_scale_extrapolation()
     m7_bf16_absorption_penalty(device, mla_attn, fp32_diff)
-    print(f"\nall {len(_PASS)} checks passed (V1-V11 + M1-M7)")
+    s1_registry()
+    s2_window_semantics(device)
+    s3_attn, s3_h, s3_pos, s3_out = s3_indexer_topk(device)
+    s4_union_softmax_lse(device, s3_attn, s3_h, s3_pos, s3_out)
+    s5_append_decode(device)
+    s6_decode_read_constant(device)
+    s7_pool, s7_kc, s7_vc, s7_h, s7_pos = s7_csa2_reindex(device)
+    s8_csa2_reuse(device, s7_pool, s7_kc, s7_vc, s7_h, s7_pos)
+    print(f"\nall {len(_PASS)} checks passed (V1-V11 + M1-M7 + S1-S8)")
 
 
 if __name__ == "__main__":

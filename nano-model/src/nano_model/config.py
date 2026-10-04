@@ -26,6 +26,12 @@ class NanoConfig:
     mla_nope: int = 32        # qk_nope_head_dim
     mla_pe: int = 16          # qk_rope_head_dim（q/k 共用）
     mla_latent: int = 64      # kv_lora_rank
+    # SWA+CSA（T1c；GQA/MLA 模型忽略，C1 键表不受影响）
+    swa_window: int = 32      # 滑窗宽度 W：原始 KV 条目数上限（超 W 弃头）
+    compress_ratio: int = 4   # 压缩块长度：每 ratio 个 token 产出 1 条压缩条目
+    csa_topk: int = 16        # indexer 每查询选中的压缩条目数（短序列自然截断）
+    compress_dim: int = 64    # compressor 输出向量维度
+    csa_pool_mult: int = 4    # CSA2 候选池大小 = csa_topk × csa_pool_mult（仅 CSA2 消费）
 
     def __post_init__(self) -> None:
         assert self.n_heads % self.n_kv_heads == 0, "GQA group size must be integral"

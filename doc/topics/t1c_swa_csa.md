@@ -45,8 +45,9 @@ nano 取 pool = topk×4 = 64：保机制不保规模。
   压缩：每 ratio=4 个 token 产出 1 条压缩条目（块满才产出，块级因果）
          c_b = RMSNorm( Σ_{t∈block} σ(W_g·h_t) ⊙ (W_v·h_t) )      ← 独立权重，块内顺序无关 → append 一致性自动成立
          条目 K/V = k_cmp_proj(c_b)/v_cmp_proj(c_b)，RoPE 用块尾位置 4b+3（"截至此块"，V4 同构）
-  indexer：score_b = (W_iq·h_i)·K_cmp_b / sqrt(head_dim) → 全候选 top-k（短序列自然截断）
-           （indexer 独立性 = 独立 query 投影 W_iq；条目侧直接复用压缩 K，免缓存 index 向量——与 V4 独立 index 缓存的有意偏差，见 §5）
+  indexer：score_b = (RoPE_i(W_iq·h_i))·K_cmp_b / sqrt(head_dim) → 全候选 top-k（短序列自然截断）
+           （indexer query 同样施 RoPE@i，与块尾旋转的 K_cmp 构成相对位置打分——V4 indexer 位置感知同构；
+             indexer 独立性 = 独立 query 投影 W_iq；条目侧直接复用压缩 K，免缓存 index 向量——与 V4 独立 index 缓存的有意偏差，见 §5）
   合并：K̃ = [K_swa(i-W+1..i) ‖ K_cmp(top-k)]，单次 softmax（prefill 用合并池+行级 mask，
         decode 用 gather 后 concat——mask 列选择 ≡ gather，数学同构）
 ```
@@ -83,6 +84,18 @@ class SWACSAAttention(AttentionLayer):
 ```
 
 C3 表达力缺口（记入 §5，root 线输入）：KVOrganization 无法表达「SWA 池总量有界 O(W)」与「cmp 池按块追加」——pools=2 + layout 字符串是现行机制下的最大声明，T3 block manager 需要更多语义时触发 C3 演进。
+
+cache 语义（同 T1b：裸张量，selftest 手搓维护；forward 收历史、内部拼当前步）：
+
+```
+swa_cache = (k [B,S,KV,Dh], v [B,S,KV,Dh])    滚动窗口，S ≤ W（超 W 弃头 = 物理删除）
+                                              None = prefill；非 None = decode（t=0 传空张量走 decode 分派）
+cmp_cache = (k_cmp [B,Nb,KV,Dh], v_cmp [B,Nb,KV,Dh])    压缩池，块级追加
+                                              full prefill 拒绝（自算）；reindex/reuse prefill 必传
+                                              （前层全量共享条目，只读）；decode 可为 None（尚无完整块）
+```
+
+压缩条目由调用方「块满即算」产出（调 `_compress_blocks`，即偏差③的无状态化）：块边界对齐绝对位置网格（块 b 覆盖 [4b, 4b+3]），块内顺序无关 → 任意块对齐的 chunk 切分结果一致，append 一致性自动成立。indexer 对外语义 = **块索引**：dbg `cmp_idx` / `pool_indices` / `topk_indices` 均为块索引（reindex 池内打分后经「池列下标 → 块索引」映射，S7① 结构检查验证）。
 
 ## 4. 验证标准（S = SWA/CSA 系，避开契约名 C1-C3）
 
