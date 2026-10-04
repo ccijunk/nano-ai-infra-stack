@@ -47,7 +47,7 @@
 | tag | FROM | 附加内容 | 线 |
 |---|---|---|---|
 | `nano-stack/base:torch-cu13-py312` | cuda 13.0.1-base | py3.12 · torch 2.9.1(cu130) · safetensors · numpy · hatchling · pytest（C5 裁决③） | root |
-| `nano-stack/base:py312-slim` | `python:3.12-slim` | —（无 CUDA，T5 前落盘） | root |
+| `nano-stack/base:py312-slim` | `python:3.12-slim` | —（无 CUDA；已落盘 2026-10-04，root/018） | root |
 | `nano-stack/train:t2` | torch base | `nano-model` + `nano-deepspeed`（`--no-deps --no-build-isolation` 装 path dep） | train |
 | `nano-stack/engine:vllm` | torch base | flash-attn（§4）· transformers 4.56–4.57.3 · xxhash · nano-vllm | engine |
 | `nano-stack/engine:sglang` | torch base（或 devel 变体，见 §5） | flashinfer-python · sgl-kernel · apache-tvm-ffi · quack-kernels · fastapi · uvicorn · pyzmq · modelscope · accelerate · msgpack · prompt_toolkit · openai | engine |
@@ -86,6 +86,7 @@
 | 镜像 | 自检 |
 |---|---|
 | `base:torch-cu13-py312` | `docker run --rm <tag> python3 -c "import torch;print(torch.__version__, torch.version.cuda)"` → `2.9.1+cu130 13.0` |
+| `base:py312-slim` | `docker run --rm <tag> python3 -c "import sys; assert sys.version_info[:2]==(3,12); print('slim ok', sys.version.split()[0])"` → `slim ok 3.12.15`（root/018） |
 | `verify:gpu` | pod 内输出 `VERIFY_JSON{...cuda_available:true...}`（T0b 既有判据） |
 | `engine:vllm` | `python3 -c "import flash_attn; from nanovllm import LLM"` |
 | `engine:sglang` | `python3 -c "import minisgl, flashinfer, sgl_kernel"` + 起 `--attention-backend fi` 做一次 1-token 生成 |
@@ -99,3 +100,4 @@
 |---|---|---|
 | 1 | 2026-10-03 | 初版：单 base torch 2.9.1+cu130 统一四组件；base 归属迁至 `docker/`；FA 三层策略 |
 | 1.1 | 2026-10-04 | base 加 `pytest`（C5 裁决③：高频依赖进 base，挂载即测）；R4 澄清 L1 构建上下文 = `docker/`（L2 仍为 stack 根） |
+| 1.2 | 2026-10-04 | slim base 落盘（root/018）：§3 状态更新 + §6 自检行；无 pin 变更 |

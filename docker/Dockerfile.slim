@@ -1,0 +1,17 @@
+# L1 共享轻量基座（C4 §3：nano-stack/base:py312-slim）
+# 归属：root 线。消费方：gateway:t5 / loadgen:t6（platform 线 L2）。
+#
+# 构建上下文 = docker/（C4 R4，与 Dockerfile.base 相同）：
+#   docker build -f docker/Dockerfile.slim -t nano-stack/base:py312-slim docker/
+#
+# 定位（2026-10-04，root/018 落盘）：无 CUDA / 无 torch 的纯 python 基座——平台层
+# 组件（gateway / loadgen）不需要 GPU 运行时，若 FROM torch base 会白拖 5.89GB。
+# 附加内容 = 无（C4 §3 表格）：L2 所需依赖（fastapi/uvicorn/httpx/prometheus_client）
+# 按 C4 分层由各 L2 自行安装；本层只钉住 python 3.12 解释器本身。
+# 注：python:3.12-slim 官方镜像自带 pip；L2 安装依赖时的源选型沿用 Dockerfile.base
+# 的容器内实测结论（TUNA，§2.1）。
+FROM python:3.12-slim
+
+# 自检（C4 §6）：
+#   docker run --rm nano-stack/base:py312-slim \
+#     python3 -c "import sys; assert sys.version_info[:2]==(3,12); print('slim ok', sys.version.split()[0])"
