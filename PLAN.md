@@ -1,6 +1,6 @@
 # nano-ai-infra-stack · Nano AI Infra 全栈计划
 
-> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**；2026-10-03 另立 **C4 镜像契约**（root/012）：单 base `torch 2.9.1+cu130` 统一四组件，base 归属迁至 `docker/`；2026-10-04 另立 **C5 验证契约**（root/014）：大依赖单例共享 + 两级验证（LV1 容器内挂载 / LV2 minikube），作废本机 `uv run`。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。
+> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**；2026-10-03 另立 **C4 镜像契约**（root/012）：单 base `torch 2.9.1+cu130` 统一四组件，base 归属迁至 `docker/`；2026-10-04 另立 **C5 验证契约**（root/014）：大依赖单例共享 + 两级验证（LV1 容器内挂载 / LV2 minikube），作废本机 `uv run`。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。2026-10-04 立项 **T5c nano-kvcache**（KV cache 存储库，platform 线，root/017）：T3b 只定 `KVOffloadTier` 接口（引擎侧 offload 实现归 T3 stretch），T5c 实现 L1/L2（进程内库 + PVC 共享，非独立服务），**C6 KV 共享存储契约**占位（T5c DESIGN 冻结，落 `doc/contracts/kv_share_format.md`）；T5b PD 路由以 T5c 为传输介质。
 
 ## 目标
 
@@ -48,7 +48,8 @@ gantt
 
     section 平台线
     T5 nano-aibrix（C2，mock engine 起步）:t5, after c, 7d
-    T6 端到端编排（需全部镜像）          :t6, after t5, 5d
+    T5c nano-kvcache（实现 T3b 接口，冻结 C6）:t5c, after t5, 4d
+    T6 端到端编排（需全部镜像）          :t6, after t5c, 5d
 
     section 里程碑
     端到端 train→serve 首通             :milestone, m1, after t2, 0d
@@ -88,6 +89,7 @@ training-ai-infra/                     # harness（本仓库）
     ├── nano-vllm/                     # T3 · submodule ← ccijunk/nano-vllm
     ├── mini-sglang/                   # T4 · submodule ← ccijunk/mini-sglang【默认 fork；SM86 跑不通则退化 folder】
     ├── nano-aibrix/                   # T5 · folder（src layout：src/nano_aibrix/；aibrix 生产级无 nano 上游，harness repos/aibrix 作参照）
+    ├── nano-kvcache/                  # T5c · folder（src layout：src/nano_kvcache/；KV cache 存储库，对标 aibrix_kvcache）
     ├── docker/                        # C4 · 共享镜像基座（Dockerfile.base；root 线写域，其余线只读）
     ├── deploy/                        # T6 · K8s YAML 编排（manifest 声明式串全链路）
     └── demos/                         # T6 · 测试脚本（压测工具源码 + Dockerfile → 压测镜像）
@@ -162,7 +164,8 @@ training-ai-infra/                     # harness（本仓库）
 - 资源备忘（2026-10-02 复审）：单机 minikube 瓶颈预计是 RAM 不是 VRAM——kube-prometheus-stack 安装时在 helm values 里压低 Prometheus/Grafana 的 resource request，避免挤占引擎 pod。
 - 验证：shared-prefix 流量稳定路由到同一 engine；kill 一个 engine pod 后请求 failover；压测流量驱动 autoscaler 扩容 → 撤压后 scale-to-zero；GPU pod vs CPU pod 同负载吞吐对比（在 K8s 资源调度层面体会 device 差异）。
 - 源码映射：`repos/aibrix` gateway / router / autoscaler（AIBrix 本身 K8s-native：CRD/Deployment/Service）。
-- **Stretch（T5b）**：PD 分离——nano-vllm 拆 P/D 两个 Deployment，gateway 两阶段路由（P prefill → 返回 KV transfer 参数 → D decode），对齐已学 disagg 概念（disagg_proxy_demo / PDController / XpYd）。
+- **T5c · nano-kvcache（2026-10-04 立项，root/017）**：KV cache 存储库（folder + 镜像，包名 `nano_kvcache`）——实现 T3b 的 `KVOffloadTier` Protocol（结构化子类型，不 import nano-vllm）：L1 = 进程内 dict + 驱逐（lru 必做，s3fifo 选做）；L2 = PVC 文件布局（文件名 = block hash，布局细节冻结为 **C6 契约**，落 `doc/contracts/kv_share_format.md`）。**引擎侧 offload 实现不在本 Topic**（归 T3 stretch）；对标：aibrix_kvcache（主，L1/L2/connector 分层）+ vllm `v1/kv_offload/`（最小公分母）+ LMCache（概念参照）。有意不做：远程介质（redis/infinistore）、独立 cache 服务进程、scheduler/worker 双侧状态机。nano 尺度：KV ~1KB/token（bf16），CPU RAM/PVC 可承载。LV1 独立可测（put/get/驱逐，无引擎无网关依赖）。
+- **Stretch（T5b）**：PD 分离——nano-vllm 拆 P/D 两个 Deployment，gateway 两阶段路由（P prefill → 返回 KV transfer 参数 → D decode），对齐已学 disagg 概念（disagg_proxy_demo / PDController / XpYd）；KV 传输介质 = T5c 共享存储（aibrix SHFS 同构，P/D 无直连），gateway 侧另加前缀影子索引（prefix hash → pod，gateway 自 tokenize，引擎本地缓存为权威真相，影子过期优雅降级重算）。
 
 ### T6 · end-to-end demo — 声明式编排全链路
 - deploy/ = K8s YAML manifests，无 python 胶水：namespace / 双引擎 Deployment+Service（nano-vllm、mini-sglang 镜像）/ gateway Deployment+Service（nano-aibrix 镜像）/ 压测 Job（引用 demos/ 构建的压测镜像，打 shared-prefix workload）/ ServiceMonitor + Grafana dashboard ConfigMap。
@@ -179,7 +182,8 @@ training-ai-infra/                     # harness（本仓库）
 | 监控 | kube-prometheus-stack（Helm）+ nano 组件自暴露 /metrics | OTel + Jaeger 请求级 trace（stretch） |
 | T2 并行深度 | torch.distributed 双形态：本地单进程模拟 + minikube 双 pod 真分布式（gloo）；TP 列切/行切 + ZeRO stage 1/2；stage 3 / offload 不做 | 纯单卡 trainer（违反形态保真） |
 | 引擎实现 | 双 fork 各自改造，以权重格式 + server 契约对齐，对比 scheduler/cache 层行为 | 全 folder 自写（放弃上游基座与作品集 commit 链） |
-| 组件形态 | fork-and-modify：T2 nano-deepspeed / T3 nano-vllm / T4 mini-sglang；folder 自写：T1 nano-model / T5 nano-aibrix / T6 deploy+demos | 全 folder；T4 若 SM86 跑不通 Hopper JIT kernel 则退化 folder |
+| 组件形态 | fork-and-modify：T2 nano-deepspeed / T3 nano-vllm / T4 mini-sglang；folder 自写：T1 nano-model / T5 nano-aibrix / T5c nano-kvcache / T6 deploy+demos | 全 folder；T4 若 SM86 跑不通 Hopper JIT kernel 则退化 folder |
+| KV cache 形态（2026-10-04，root/017） | 进程内存储库（T5c 实现 T3b `KVOffloadTier` 接口）+ PVC 共享作 PD 传输介质（C6 格式契约）；gateway 只持影子索引与标记，不碰 KV 字节 | 独立 HTTP cache 服务（多一跳网络，nano 无需，违反 aibrix 实测形态） |
 | 交付形态 | 全组件镜像化（各带 Dockerfile）；deploy/ = K8s YAML 声明式编排，压测 Job 引用 demos/ 构建的压测镜像；python 仅本地自测与镜像源码 | python 脚本编排（违反 cloud-native 目标） |
 | 采样 | greedy only（验证确定性优先） | T6 后加 temperature/top-p |
 
