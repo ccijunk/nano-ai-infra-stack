@@ -1,6 +1,6 @@
 # C5 · 验证契约（verify levels）与宿主零依赖落地
 
-状态：**DRAFT — review 中（含 2026-10-04 裁决，见 §7）**｜归属线：root｜甘特 id：`c5`
+状态：**已收口 — C5 v2.1 落地（root/014/015；含 2026-10-04 裁决 ①–⑥，见 §7）**｜归属线：root｜甘特 id：`c5`
 前置阅读：`doc/contracts/image_stack.md`（C4）、`.pi/skills/project-loop/SKILL.md`（主循环）
 
 ## 1. what / why
@@ -101,7 +101,7 @@
 1. ~~V3 阻塞（wheels）~~ → **已解决**：wheels 下载完成，base 首建成功（5.87 GB，torch 自检过），按裁决 ③ 重建后 pytest 就位。
 2. ~~pytest 归属~~ → **裁决 ③**：进 base。
 3. ~~`--network none` 是否过严~~ → **已裁决**（§7 ①）。
-4. **LV2 dataset 进集群（开放）**：pod 不能直接挂宿主目录（minikube 节点 FS ≠ 宿主 FS）——`minikube mount`（9p，慢）/ hostPath PV（先 `docker cp` 进节点）/ PVC 三选一，随 C5 v2 记为开放点，T2 交付形态前需收口。
+4. ~~LV2 dataset 进集群~~ → **已裁决（§7 ⑥）**：PVC + loader Job（幂等填充），消费 pod 只读挂同一 PVC；`minikube mount` / hostPath（需先 `docker cp` 进节点）均不做主路径。契约侧定案见 `doc/contracts/verify_levels.md` §5。
 
 ## 7. Review 裁决记录（append-only）
 
@@ -112,3 +112,4 @@
 | 2026-10-04 | ③ pytest 归属（用户） | **进 base**——高频依赖装一次全栈 L2 继承，挂载即测；放 L2 = 五处重复配置（层序不当时还会随代码重装，层序当时才被 layer cache 兜住）。已重套进 Dockerfile.base 末层并重建验证：`torch 2.9.1+cu130 \| pytest 9.1.1` |
 | 2026-10-04 | ④ 原则重述（用户） | "宿主零依赖"表述**作废** → **大依赖单例共享**：cuda / torch / flash-attn / dataset 全栈一份拷贝，经分层（base）/ 挂载（`.cache/`）/ CDI / wheel 缓存共享，禁止复制。判据换为命令形态（V1）。宿主环境无关化而非禁止 |
 | 2026-10-04 | ⑤ 事实 | wheels 下载完成（613 MB 进镜像层），base 首建成功；`fetch-wheels.sh` 不再需要（续传命令已在 Dockerfile.base 头注文档化） |
+| 2026-10-04 | ⑥ LV2 dataset 进集群（用户 "ok"） | **loader Job 写 PVC + 消费 pod 只读挂同一 PVC**。loader 幂等（文件存在且 checksum 匹配则跳过）→ 下载只发生在 PVC 首次填充；loader Job 联网合法（`--network none` 仅约束 LV1），URL pin + 校验和保确定性。`minikube mount`（9p 常驻依赖）/ hostPath（手动 `docker cp` 进节点）不做主路径。实测：storageclass `standard`（provisioner `k8s.io/minikube-hostpath`，Delete 回收），数据物理落节点容器 `/data/`。**域内单例**：宿主 `.cache/`（LV1 域）与 PVC（LV2 域）各一份，跨域仅一次传输；单例原则约束的是域内不复制 N 份（不进镜像、不随 Job 重下） |

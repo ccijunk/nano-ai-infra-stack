@@ -1,8 +1,8 @@
 # C5 · 验证契约（verify levels）
 
-状态：**v2 · root 线冻结（2026-10-04）**｜执行者：全部线｜载体：本文件 + 各组件 `tests/` + 各线 `deploy/<component>/`
+状态：**v2.1 · root 线冻结（2026-10-04）**｜执行者：全部线｜载体：本文件 + 各组件 `tests/` + 各线 `deploy/<component>/`
 定位：C1/C2/C3 管**代码间**对接，C4 管**镜像怎么建**，C5 管**"改完代码怎么证明它对"**。与 C4 同类——流程与工具约定，不联网任何代码，**不构成串行边**：各线读完本文件即可自行验证。
-裁决史：v1 在 review 中删除；本版按裁决 ①③④ 重写（记录：`doc/topics/c5_verify_contract.md` §7）。
+裁决史：v1 在 review 中删除；本版按裁决 ①③④ 重写，v2.1 补裁决 ⑥（LV2 dataset 定案）（记录：`doc/topics/c5_verify_contract.md` §7）。
 
 ## 0. 第一原则：大依赖单例共享（裁决 ④）
 
@@ -14,7 +14,7 @@
 | NVIDIA driver | 宿主唯一一份 | CDI 运行时注入（T0b） | 镜像里装 driver |
 | CUDA runtime + torch 2.9.1 | base 镜像 L1（C4 §3） | L2 `FROM base` 分层 | 组件镜像各自 `pip install torch` |
 | flash-attn | T3 的 L2（唯一消费者） | wheel 缓存 `docker/wheels/` 复用于重建 | 进 base（T4 用 flashinfer，共享零收益） |
-| dataset / HF assets | stack 根 `.cache/`（gitignore） | LV1 `-v` 挂载进容器（§3） | 各镜像 COPY 数据；每次测试重复下载；入 git |
+| dataset / HF assets | **LV1**：stack 根 `.cache/`（gitignore）；**LV2**：集群 PVC（loader Job 填充，裁决⑥） | LV1 `-v` 挂载进容器（§3）；LV2 loader Job 写 / 消费 pod 只读挂 | 各镜像 COPY 数据；每次测试/Job 重复下载；入 git |
 | torch 轮子（构建期） | `docker/wheels/`（gitignore） | COPY 进 base | 各线自建轮子缓存 |
 
 **反例教材**：`nano-stack/verify:gpu` 6.92 GB 自带 torch cu126——没走 base 的一次复制事故（已裁决重建到 base）。若五条线各自装 torch ≈ 5 × 6 GB；走 base 分层 = 5.87 GB × 1，L2 层只有 KB–MB 级。
@@ -91,7 +91,7 @@ docker run --rm --gpus all \
 | GPU 节点前置 | T0b 交付形态（CDI + device plugin 自管三件套）；集群重启按 `root/008` 预案处置 |
 | manifest 位置 | 各线自己的 `deploy/<component>/`，只读方不得改他人目录 |
 | 断言来源 | LV2 复用 LV1 **同一组断言**跑在集群里，不另写一套 |
-| **dataset 进集群（开放点）** | pod 不能直接挂宿主目录（节点 FS ≠ 宿主 FS）。候选：`minikube mount`（9p，慢）/ hostPath PV（先 `docker cp` 进节点）/ PVC。**T2 交付形态前收口** |
+| **dataset 进集群（裁决⑥，定案）** | **loader Job 写 PVC + 消费 pod 只读挂同一 PVC**。loader 幂等（文件存在且 checksum 匹配则跳过）→ 下载只发生在 PVC 首次填充；loader Job 联网合法（`--network none` 仅约束 LV1），URL pin + 校验和保确定性。`minikube mount`（9p 常驻依赖）与 `docker cp`（手动宿主动作）均不做主路径。实测：storageclass `standard`（provisioner `k8s.io/minikube-hostpath`，Delete 回收），数据物理上落节点容器 `/data/`。**域内单例**：宿主 `.cache/`（LV1 域）与 PVC（LV2 域）各一份，跨域仅一次传输；单例原则约束的是域内不复制 N 份（不进镜像、不随 Job 重下） |
 
 ## 6. R6 各组件映射
 
@@ -116,3 +116,4 @@ docker run --rm --gpus all \
 |---|---|---|
 | 1 | 2026-10-04 | 初稿（"宿主零依赖"纲）；review 中删除 |
 | 2 | 2026-10-04 | 按裁决重写：**④ 大依赖单例共享为纲**（§0 共享机制表 + 反例教材）、R1 换命令形态判据、**③ pytest 进 base**、**① `.cache/` 挂载定型**（含容器内预取与 revision pin）；新增 LV2 dataset 开放点（T2 前收口） |
+| 2.1 | 2026-10-04 | **⑥ LV2 dataset 定案**：loader Job 写 PVC（幂等 + checksum skip）+ 消费 pod 只读挂；§0 dataset 行同步；`minikube mount`/`docker cp` 弃为主路径 |
