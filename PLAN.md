@@ -1,6 +1,6 @@
 # nano-ai-infra-stack · Nano AI Infra 全栈计划
 
-> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**；2026-10-03 另立 **C4 镜像契约**（root/012）：单 base `torch 2.9.1+cu130` 统一四组件，base 归属迁至 `docker/`；2026-10-04 另立 **C5 验证契约**（root/014）：大依赖单例共享 + 两级验证（LV1 容器内挂载 / LV2 minikube），作废本机 `uv run`。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。2026-10-04 立项 **T5c nano-kvcache**（KV cache 存储库，platform 线，root/017）：T3b 只定 `KVOffloadTier` 接口（引擎侧 offload 实现归 T3 stretch），T5c 实现 L1/L2（进程内库 + PVC 共享，非独立服务），**C6 KV 共享存储契约**占位（T5c DESIGN 冻结，落 `doc/contracts/kv_share_format.md`）；T5b PD 路由以 T5c 为传输介质。
+> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**；2026-10-03 另立 **C4 镜像契约**（root/012）：单 base `torch 2.9.1+cu130` 统一四组件，base 归属迁至 `docker/`；2026-10-04 另立 **C5 验证契约**（root/014）：大依赖单例共享 + 两级验证（LV1 容器内挂载 / LV2 minikube），作废本机 `uv run`。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。2026-10-04 立项 **T5c nano-kvcache**（KV cache 存储库，platform 线，root/017）：T3b 只定 `KVOffloadTier` 接口（引擎侧 offload 实现归 T3 stretch），T5c 实现 L1/L2（进程内库 + PVC 共享，非独立服务），**C6 KV 共享存储契约**占位（T5c DESIGN 冻结，落 `doc/contracts/kv_share_format.md`）；T5b PD 路由以 T5c 为传输介质。2026-10-05 另立 **C7 形态保真契约**（root/019，`doc/contracts/production_fidelity.md`）：组件语言 = f(宿主进程, 嵌入接口, 生态母语)（七行源码锚点表），每个 DESIGN 必附 production mapping 节（降级声明三问），通道类型保真（KV 事件推送 / informer list-watch 不许 HTTP/轮询伪装），进程拓扑对齐 aibrix `cmd/` 四入口；对全部线只读，修订走 root 线。
 
 ## 目标
 
@@ -63,7 +63,7 @@ gantt
 3. **概念忠实 + 证据**：每个核心机制标注对应真实源码位置（repos/vllm、repos/sglang、repos/aibrix），讲解遵守 training-loop T6（证据优先）/ T7（术语纪律）/ R4（公式机器验证）。
 4. **引擎以契约对齐**：nano-vllm 与 mini-sglang 各自 fork 开发，通过同一权重格式（T1 safetensors）+ 同一 server 契约（OpenAI API + /metrics）对齐——对比聚焦 scheduler / cache 层行为，不追求代码级共享。
 5. **工作流**：project-loop 四步（DESIGN → IMPLEMENT → VERIFY → RECORD+COMMIT），以 `.pi/skills/project-loop/SKILL.md` 为准；每 Topic 实现前先写设计文档。
-6. **形态保真（2026-10-01 事故沉淀）**：nano 砍的是复杂度，不是部署形态——组件必须以其真实运行形态存在（AIBrix = K8s-native，MindSpeed = 并行训练）。机制可以缩小规模，形态不能降级为 stub。
+6. **形态保真（2026-10-01 事故沉淀）**：nano 砍的是复杂度，不是部署形态——组件必须以其真实运行形态存在（AIBrix = K8s-native，MindSpeed = 并行训练）。机制可以缩小规模，形态不能降级为 stub。2026-10-05 契约化为 **C7**（root/019）：语言/宿主判据、DESIGN 必附 production mapping、通道保真、进程拓扑对齐。
 7. **有消费者原则（2026-10-02 MoE 讨论沉淀；来源：YAGNI 通用工程原则的转述，非仓库既有成文规则）**：新增机制必须有下游消费者（T2–T6 链路中有人用它），防 dead code。**适用边界**：它约束的是「没人消费的代码」，不是「值得学的新知识」——当学习价值与链路自洽冲突时，求职学习目标优先（同日 MoE 裁决案例：误用此原则拒绝 MoE，被纠正）。
 8. **有上游则 fork，无上游则 folder（2026-10-02 仓库结构决策）**：有 nano 级上游仓库的组件 → fork 到 ccijunk（GitHub）→ submodule 进 stack → fork-and-modify（改进 commit 历史 = 作品集证据）；无上游的组件 → stack 内建 folder 从零写。生产级参照（harness `repos/`）永远只读、归属 harness，不进 stack。
 9. **镜像交付 + 声明式编排（2026-10-02 决策）**：每个组件的交付单元是容器镜像（各带 Dockerfile）；Python 文件只承担开发迭代与仓库自测（自测按 C5 在容器内跑）。编排走声明式 K8s YAML（deploy/），测试脚本与压测工具源码在 demos/（构建压测镜像跑 Job），不用 python 胶水脚本串流程。
