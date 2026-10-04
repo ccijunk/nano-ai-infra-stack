@@ -17,7 +17,7 @@
 | dataset / HF assets | **LV1**：stack 根 `.cache/`（gitignore）；**LV2**：集群 PVC（loader Job 填充，裁决⑥） | LV1 `-v` 挂载进容器（§3）；LV2 loader Job 写 / 消费 pod 只读挂 | 各镜像 COPY 数据；每次测试/Job 重复下载；入 git |
 | torch 轮子（构建期） | `docker/wheels/`（gitignore） | COPY 进 base | 各线自建轮子缓存 |
 
-**反例教材**：`nano-stack/verify:gpu` 6.92 GB 自带 torch cu126——没走 base 的一次复制事故（已裁决重建到 base）。若五条线各自装 torch ≈ 5 × 6 GB；走 base 分层 = 5.87 GB × 1，L2 层只有 KB–MB 级。
+**反例教材**：`nano-stack/verify:gpu` 6.92 GB 自带 torch cu126——没走 base 的一次复制事故（已重建到 base，root/016，现 5.89 GB）。若五条线各自装 torch ≈ 5 × 6 GB；走 base 分层 = 5.87 GB × 1，L2 层只有 KB–MB 级。
 
 ## 1. R1 验证只发生在容器/集群
 

@@ -79,7 +79,7 @@ kubectl apply -f deploy/cluster/device-plugin-ds.yml
 
 ### 3.2 device plugin pod 竞态（集群 Ready 但 GPU = 0）
 
-- **症状**：节点 Ready、allocatable 里 `nvidia.com/gpu: 0`；plugin pod 日志报缺 `/dev/nvidia-modeset`、`/dev/nvidia-caps`。
+- **症状**：节点 Ready、allocatable 里 `nvidia.com/gpu: 0`；旧 plugin pod 可能**卡在 `Completed` 而非 `Running`**（2026-10-04 复现实例），也可能 Running 但日志报缺 `/dev/nvidia-modeset`、`/dev/nvidia-caps`。
 - **根因**：plugin pod 比节点设备就绪更早创建（时序竞态；`/dev/nvidia-caps` 缺失被证明非必要条件，是瞬态）。
 - **修复**（DS 会自动拉起新 pod）：
 

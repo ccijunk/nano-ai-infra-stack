@@ -65,8 +65,8 @@
 
 ## 验证
 
-- [ ] `nano-stack/base:torch-cu13-py312` 构建成功，自检输出 `2.9.1+cu130` / CUDA `13.0`
-- [ ] `nano-stack/verify:gpu` 重建到统一 base，minikube 复验 GPU 可用
+- [x] `nano-stack/base:torch-cu13-py312` 构建成功，自检输出 `2.9.1+cu130` / CUDA `13.0`（2026-10-04 实测；另证 pytest 9.1.1、`--gpus all` 下 cuda_available=true）
+- [x] `nano-stack/verify:gpu` 重建到统一 base，minikube 复验 GPU 可用（2026-10-04，root/016：6.92→5.89 GB，双 pod `VERIFY_JSON` 全绿）
 
 ## 边界（非目标）
 
