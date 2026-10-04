@@ -32,6 +32,10 @@ class NanoConfig:
     csa_topk: int = 16        # indexer 每查询选中的压缩条目数（短序列自然截断）
     compress_dim: int = 64    # compressor 输出向量维度
     csa_pool_mult: int = 4    # CSA2 候选池大小 = csa_topk × csa_pool_mult（仅 CSA2 消费）
+    # KDA（T1d；GQA/MLA/SWA 模型忽略，C1 键表不受影响）
+    kda_d_g: int = 64         # 低秩瓶颈维度（K3 同款；nano 下无参数节省意义，保结构锚点）
+    kda_g_min: float = -5.0   # 有界衰减下界：g = g_min·sigmoid(e^A·z) ∈ (g_min,0)，α = exp(g)
+    kda_conv_kernel: int = 4  # key 短卷积 kernel（depthwise 因果，只作用于 key）
 
     def __post_init__(self) -> None:
         assert self.n_heads % self.n_kv_heads == 0, "GQA group size must be integral"

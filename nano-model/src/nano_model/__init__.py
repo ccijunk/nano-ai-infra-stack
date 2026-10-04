@@ -1,4 +1,4 @@
-from . import attention, ffn, mla, swa_csa  # noqa: F401  # 注册副作用必须随包导入执行
+from . import attention, ffn, kda, mla, swa_csa  # noqa: F401  # 注册副作用必须随包导入执行
 from .config import NanoConfig
 from .generate import generate
 from .model import NanoModel

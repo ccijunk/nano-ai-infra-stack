@@ -20,6 +20,7 @@ from .block import ModelBackbone
 from .config import NanoConfig
 from .ffn import DenseFFN
 from .generate import generate
+from .kda import KDAAttention, kda_step
 from .mla import MLAAttention
 from .model import NanoModel
 from .norms import RMSNorm
@@ -136,7 +137,7 @@ def v5_rope_invariance(device: str) -> None:
 def v6_registry() -> None:
     cfg = NanoConfig(vocab_size=65)
     a, f = registered()
-    _check("V6 registry listing", a == ["gqa", "mla", "swa_csa"] and f == ["dense"], f"{a}/{f}")
+    _check("V6 registry listing", a == ["gqa", "kda", "mla", "swa_csa"] and f == ["dense"], f"{a}/{f}")
     ok = (
         isinstance(build_attention("gqa", cfg), GQAAttention)
         and isinstance(build_attention("mla", cfg), MLAAttention)
@@ -646,6 +647,208 @@ def s8_csa2_reuse(device: str, pool: CSA2Pool, kc: torch.Tensor, vc: torch.Tenso
     _check("S8 CSA2 reuse", ok, "索引 bitwise == layer-1 top-k，零打分（scoring_width=0），输出 ≡ 同索引 gather 注意力")
 
 
+def k1_registry() -> None:
+    a, _ = registered()  # 包导入已触发注册副作用
+    cfg = NanoConfig(vocab_size=65)
+    attn = build_attention("kda", cfg)
+    org = KDAAttention.kv_org
+    ok = (
+        "kda" in a
+        and isinstance(attn, KDAAttention)
+        and org.pools == 1
+        and org.per_token_bytes(cfg) == 0  # 恒定状态：每 token 增量为零（C3 表达力缺口，设计 §3）
+        and org.layout == "recurrent_state"
+    )
+    _check("K1 registry+kv_org", ok,
+           f"per_token/layer={org.per_token_bytes(cfg)}B（恒定 {cfg.n_heads * cfg.head_dim ** 2 * 4}B/层以 layout 承载）")
+
+
+def k2_dplr_equals_naive(device: str) -> None:
+    torch.manual_seed(30)
+    B, H, dk, dv = 2, 3, 8, 8
+    S0 = torch.randn(B, H, dk, dv, device=device)
+    q = torch.randn(B, H, dk, device=device)
+    k = F.normalize(torch.randn(B, H, dk, device=device), dim=-1)
+    v = torch.randn(B, H, dv, device=device)
+    alpha = torch.rand(B, H, dk, device=device)
+    beta = torch.rand(B, H, 1, device=device)
+    S1, _ = kda_step(S0, q, k, v, alpha, beta)
+    # 朴素公式：显式构造 (I − βkkᵀ)·Diag(α)·S + β·k·vᵀ（O(dk²dv)，非三步 DPLR 路径）
+    I = torch.eye(dk, device=device).expand(B, H, dk, dk)
+    E = I - beta.unsqueeze(-1) * k.unsqueeze(-1) * k.unsqueeze(-2)          # I − β·k·kᵀ
+    S2 = E @ (alpha.unsqueeze(-1) * S0) + beta.unsqueeze(-1) * k.unsqueeze(-1) * v.unsqueeze(-2)
+    _check("K2 DPLR ≡ naive", torch.allclose(S1, S2, atol=1e-6), f"max|d|={(S1 - S2).abs().max():.2e}")
+
+
+def _ref_kda(attn: KDAAttention, h: torch.Tensor) -> torch.Tensor:
+    """独立参考实现（K3）：显式 tap 求和卷积 + 手工 L2 归一化 + 朴素公式状态更新——
+    与实现路径（conv1d/F.normalize/kda_step）不同源，防循环论证。仅支持 B=1。"""
+    B, T, _ = h.shape
+    assert B == 1
+    H, dk, K = attn.n_heads, attn.head_dim, attn.kernel
+    C = H * dk
+    dev = h.device
+    with torch.no_grad():
+        kr = F.linear(h, attn.k_proj.weight).view(B, T, C)
+        q = F.linear(h, attn.q_proj.weight).view(B, T, H, dk)
+        v = F.linear(h, attn.v_proj.weight).view(B, T, H, dk)
+        w = attn.conv.weight[:, 0, :]                                        # [C,K]
+        padded = torch.cat([torch.zeros(B, K - 1, C, device=dev), kr], dim=1)
+        kc = sum(w[:, j] * padded[:, j:j + T] for j in range(K))             # 显式 tap 求和（因果）
+        kn = kc.view(B, T, H, dk) / kc.view(B, T, H, dk).norm(dim=-1, keepdim=True)
+        qn = q / q.norm(dim=-1, keepdim=True)
+        z = F.linear(F.silu(F.linear(h, attn.gate_up.weight)), attn.gate_down.weight).view(B, T, H, dk)
+        al = (attn.g_min * torch.sigmoid(attn.A.exp() * z)).exp()
+        be = torch.sigmoid(F.linear(h, attn.beta_proj.weight)).reshape(B, T, H, 1)
+        og = torch.sigmoid(F.linear(h, attn.gate_proj.weight)).view(B, T, H, dk)
+        I = torch.eye(dk, device=dev).expand(H, dk, dk)
+        S = torch.zeros(H, dk, dk, device=dev)
+        outs = []
+        for t in range(T):
+            bt = be[0, t].unsqueeze(-1)                                            # [H,1,1]
+            E = I - bt * (kn[0, t].unsqueeze(-1) @ kn[0, t].unsqueeze(-2))         # I − β·k·kᵀ
+            S = E @ (al[0, t].unsqueeze(-1) * S) + bt * kn[0, t].unsqueeze(-1) * v[0, t].unsqueeze(-2)
+            outs.append((qn[0, t].unsqueeze(-2) @ S).squeeze(-2))                  # qᵀS [H,dv]
+        o = og * attn.o_norm(torch.stack(outs, dim=0).unsqueeze(0))
+        return F.linear(o.reshape(B, T, -1), attn.o_proj.weight)
+
+
+def k3_full_vs_reference(device: str) -> None:
+    torch.manual_seed(31)
+    cfg = NanoConfig(vocab_size=65)
+    attn = KDAAttention(cfg).to(device).eval()
+    T = 128
+    h = torch.randn(1, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0)  # NoPE：位置不参与，仅接口兼容
+    with torch.no_grad():
+        got = attn(pos, h)
+        ref = _ref_kda(attn, h)
+    _check("K3 causal forward ≡ reference", torch.allclose(got, ref, atol=1e-5),
+           f"max|d|={(got - ref).abs().max():.2e}")
+
+
+def k4_append_decode(device: str) -> None:
+    torch.manual_seed(32)
+    cfg = NanoConfig(vocab_size=65)
+    attn = KDAAttention(cfg).to(device).eval()
+    T = 64
+    h = torch.randn(1, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0)
+    with torch.no_grad():
+        full = attn(pos, h)
+        S = torch.zeros(1, attn.n_heads, attn.head_dim, attn.head_dim, device=device)
+        kh = torch.zeros(1, attn.kernel - 1, attn.n_heads * attn.head_dim, device=device)
+        state = (S, kh)  # 裸张量二元组，forward in-place 写回（递归态回流调用方）
+        ok = True
+        for t in range(T):
+            step = attn(pos[:, t:t + 1], h[:, t:t + 1], state=state)
+            ok = ok and torch.allclose(step, full[:, t:t + 1], atol=1e-5)
+    _check("K4 append decode", ok, f"{T} 步 state 续写 ≡ full forward（含短卷积 k_hist 滚动）")
+
+
+def k5_delta_rule(device: str) -> None:
+    torch.manual_seed(33)
+    B, H, dk, dv = 1, 2, 16, 16
+    k = F.normalize(torch.randn(B, H, dk, device=device), dim=-1)
+    v1 = torch.randn(B, H, dv, device=device)
+    v2 = torch.randn(B, H, dv, device=device)
+    ones = torch.ones(B, H, dk, device=device)
+    one = torch.ones(B, H, 1, device=device)
+    S = torch.zeros(B, H, dk, dv, device=device)
+    S, _ = kda_step(S, k, k, v1, ones, one)
+    S, _ = kda_step(S, k, k, v2, ones, one)  # 同 key 二次写入
+    reread = torch.einsum("bhk,bhkd->bhd", k, S)
+    _check("K5 delta rule overwrite", torch.allclose(reread, v2, atol=1e-5),
+           f"max|d|={(reread - v2).abs().max():.2e}（单位范数 key：检索=新值，非历史叠加）")
+
+
+def k6_channel_vs_scalar_demo(device: str) -> None:
+    """notes §6 双话题场景（打印演示，不作断言）：切换处标量 α 全删 vs 逐通道 α 选择性保留。"""
+    d = 8
+    dev = device
+
+    def unit(vec: list[float]) -> torch.Tensor:
+        t = torch.tensor(vec, dtype=torch.float32, device=dev)
+        return t / t.norm()
+
+    k_a = unit([1, 0.1, 0, 0, 0, 0, 0, 0])
+    k_b = unit([0.1, 1, 0, 0, 0, 0, 0, 0])
+    k_sw = unit([0, 0, 1, 0, 0, 0, 0, 0])
+    v_a = torch.tensor([3.0, 1, 0.5, 0.2, 0, 0, 0, 0], device=dev)
+    v_b = torch.tensor([0.2, 4, 1, 0.3, 0, 0, 0, 0], device=dev)
+    B, H = 1, 1
+
+    def run(alpha_sw: torch.Tensor) -> tuple[list[float], list[float]]:
+        S = torch.zeros(B, H, d, d, device=dev)
+        ones = torch.ones(B, H, d, device=dev)
+        one = torch.ones(B, H, 1, device=dev)
+        for kk, vv in ((k_a, v_a), (k_b, v_b)):
+            S, _ = kda_step(S, kk.view(B, H, d), kk.view(B, H, d), vv.view(B, H, d), ones, one)
+        S, _ = kda_step(S, k_sw.view(B, H, d), k_sw.view(B, H, d),
+                        torch.zeros(B, H, d, device=dev), alpha_sw, one)  # SWITCH：写零值擦除
+        return (torch.einsum("bhk,bhkd->bhd", k_a.view(B, H, d), S)[0, 0].tolist(),
+                torch.einsum("bhk,bhkd->bhd", k_b.view(B, H, d), S)[0, 0].tolist())
+
+    ga, gb = run(torch.full((B, H, d), 0.05, device=dev))   # Gated DeltaNet：标量 α 一刀切
+    ka, kb = run(torch.tensor([[[0.99, 0.99, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05]]], device=dev))
+    print(f"     [demo] 切换后标量 α=0.05   → A:{[round(x, 2) for x in ga[:2]]} B:{[round(x, 2) for x in gb[:2]]}"
+          f"（整体衰减，全删）")
+    print(f"     [demo] 切换后逐通道 α     → A:{[round(x, 2) for x in ka[:2]]} B:{[round(x, 2) for x in kb[:2]]}"
+          f"（稳定通道保留，选择性遗忘）")
+
+
+def k7_decay_before_correct_demo(device: str) -> None:
+    """易错点演示（打印不作断言）：②纠偏读「未衰减」状态 vs 正确「先衰减再纠偏」。"""
+    torch.manual_seed(34)
+    B, H, dk, dv = 1, 2, 8, 8
+    S0 = torch.randn(B, H, dk, dv, device=device)
+    k = F.normalize(torch.randn(B, H, dk, device=device), dim=-1)
+    v = torch.randn(B, H, dv, device=device)
+    alpha = torch.rand(B, H, dk, device=device)
+    beta = torch.rand(B, H, 1, device=device)
+    S_right, _ = kda_step(S0, k, k, v, alpha, beta)
+    v_old_wrong = torch.einsum("bhk,bhkd->bhd", k, S0)      # 错：读原始 S0（未衰减）
+    S_wrong = (alpha.unsqueeze(-1) * S0
+               - beta.unsqueeze(-1) * k.unsqueeze(-1) * v_old_wrong.unsqueeze(-2)
+               + beta.unsqueeze(-1) * k.unsqueeze(-1) * v.unsqueeze(-2))
+    print(f"     [demo] 纠偏读未衰减状态（顺序错误）max|d| = {(S_right - S_wrong).abs().max():.2e}"
+          f"（先衰减再纠偏，顺序不可换）")
+
+
+def k8_state_constant(device: str) -> None:
+    cfg = NanoConfig(vocab_size=65)
+    attn = KDAAttention(cfg).to(device).eval()
+    H, dk, K, C = attn.n_heads, attn.head_dim, attn.kernel, attn.n_heads * attn.head_dim
+    st = (torch.zeros(1, H, dk, dk, device=device), torch.zeros(1, K - 1, C, device=device))
+    accounts = []
+    with torch.no_grad():
+        for N in (64, 256):  # 不同序列长度 → 状态 shape/字节数必须相同
+            h = torch.randn(1, N, cfg.hidden_size, device=device)
+            pos = torch.arange(N, device=device).unsqueeze(0)
+            attn(pos, h, state=st)  # prefill 传 state：终态写回（同时覆盖该路径）
+            accounts.append((tuple(st[0].shape), st[0].numel(), st[0].element_size() * st[0].numel()))
+    per_tok = KDAAttention.kv_org.per_token_bytes(cfg)
+    ok = accounts[0] == accounts[1] and per_tok == 0
+    _check("K8 state O(1)", ok,
+           f"N=64/256 state {accounts[0][0]} = {accounts[0][2]}B 恒定；per_token_bytes={per_tok}")
+
+
+def k9_prefix_independence(device: str) -> None:
+    torch.manual_seed(35)
+    cfg = NanoConfig(vocab_size=65)
+    attn = KDAAttention(cfg).to(device).eval()
+    T = 48
+    h = torch.randn(1, T, cfg.hidden_size, device=device)
+    pos = torch.arange(T, device=device).unsqueeze(0)
+    with torch.no_grad():
+        base = attn(pos, h)
+        h2 = h.clone()
+        h2[0, 40] += torch.randn_like(h2[0, 40])  # 只改 token 40
+        pert = attn(pos, h2)
+    ok = torch.equal(base[0, :40], pert[0, :40]) and not torch.allclose(base[0, 45], pert[0, 45])
+    _check("K9 short conv causality", ok, "改 token 40：位置 <40 输出 bitwise 不变（卷积窗口+递归均因果）")
+
+
 def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"selftest device={device}")
@@ -676,7 +879,16 @@ def main() -> None:
     s6_decode_read_constant(device)
     s7_pool, s7_kc, s7_vc, s7_h, s7_pos = s7_csa2_reindex(device)
     s8_csa2_reuse(device, s7_pool, s7_kc, s7_vc, s7_h, s7_pos)
-    print(f"\nall {len(_PASS)} checks passed (V1-V11 + M1-M7 + S1-S8)")
+    k1_registry()
+    k2_dplr_equals_naive(device)
+    k3_full_vs_reference(device)
+    k4_append_decode(device)
+    k5_delta_rule(device)
+    k6_channel_vs_scalar_demo(device)
+    k7_decay_before_correct_demo(device)
+    k8_state_constant(device)
+    k9_prefix_independence(device)
+    print(f"\nall {len(_PASS)} checks passed (V1-V11 + M1-M7 + S1-S8 + K1-K9)")
 
 
 if __name__ == "__main__":
