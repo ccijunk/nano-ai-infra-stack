@@ -41,7 +41,7 @@
 | HTTP API 调用（含网关主动 prefill 调用） | HTTP（已有，C2） |
 | Prometheus 指标抓取 | scrape + 文本解析（已有，分期 2） |
 | 引擎 KV 事件推送（ZMQ） | 分期 3+：推送通道（ZMQ 或显式声明的等价物），不得轮询伪装 |
-| K8s 状态感知 | informer/list-watch 模式（PLAN T5 既有要求），不得定时全量拉取伪装 |
+| K8s 状态感知 | informer/list-watch 模式（生产锚点 = §1 `informers.go` L69-93；PLAN T5 的 list-watch 锚仅指 autoscaler controller，网关侧换源属各线 DESIGN 决策），不得定时全量拉取伪装 |
 | P↔D KV 共享 | 共享 L2 存储（PVC，C6 格式契约）；P/D 无直连 |
 
 降级允许，但必须：写在 DESIGN 的 mapping 表里 + 注明 scale boundary。
