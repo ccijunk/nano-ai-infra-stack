@@ -1,17 +1,37 @@
-# T5 L2 gateway image (C4 §3: nano-stack/gateway:t5).
-# Base landed 2026-10-04 (root/018). Build context = stack root (C4 R4):
-#   docker build -f nano-aibrix/Dockerfile -t nano-stack/gateway:t5 .
-FROM nano-stack/base:py312-slim
+# nano-stack/gateway:t5 — multi-stage static build (C4 §3; form anchor:
+# aibrix build/container/Dockerfile L2-31; layer order = root/024).
+# Build context = stack root:  docker build -f nano-aibrix/Dockerfile .
+#
+# Build the gateway binary
+FROM golang:1.27-bookworm AS builder
 
-# pip 源沿用 C4 §2.1 容器内实测结论（TUNA）。hatchling：pyproject 构建后端，
-# slim base 未含（C4 表格附加内容 = —），由本 L2 自装 + --no-build-isolation；
-# pytest：LV1-b 要在容器内跑全量测试（C5 R3 挂载树形态）。
-ARG PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
-COPY nano-aibrix /w/nano-aibrix
-RUN pip install --no-cache-dir --break-system-packages \
-      --index-url ${PIP_INDEX} --retries 10 --timeout 180 \
-      fastapi uvicorn httpx prometheus-client hatchling pytest \
- && pip install --no-cache-dir --break-system-packages --no-build-isolation --no-deps /w/nano-aibrix
+ARG TARGETOS
+ARG TARGETARCH
 
-# C4 R6 image self-check
-CMD ["python3", "-c", "import nano_aibrix, nano_aibrix.router, nano_aibrix.autoscaler, nano_aibrix.metrics, nano_aibrix.mock_engine, nano_aibrix.gateway; print('nano-aibrix gateway image ok')"]
+WORKDIR /workspace
+# Copy the Go Modules manifests (dest must be bare filenames — relative to
+# WORKDIR; the src prefix is ours because the build context is the stack root)
+COPY nano-aibrix/go.mod go.mod
+COPY nano-aibrix/go.sum go.sum
+# cache deps before building and copying source so that we don't need to re-download as much
+# and so that source changes don't invalidate our downloaded layer
+RUN go mod download
+
+# Copy the go source
+COPY nano-aibrix/cmd/ cmd/
+COPY nano-aibrix/internal/ internal/
+# Build
+# the GOARCH has not a default value to allow the binary be built according to the host where the command
+# was called. For example, if we call make docker-build in a local env which has the Apple Silicon M1 SO
+# the docker BUILDPLATFORM arg will be linux/arm64 when for Apple x86 it will be linux/amd64. Therefore,
+# by leaving it empty we can ensure that the container and binary shipped on it will have the same platform.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o gateway cmd/gateway/main.go
+
+# Use distroless as minimal base image to package the gateway binary
+# Refer to https://github.com/GoogleContainerTools/distroless for more details
+FROM gcr.io/distroless/static:nonroot
+WORKDIR /
+COPY --from=builder /workspace/gateway .
+USER 65532:65532
+
+ENTRYPOINT ["/gateway"]

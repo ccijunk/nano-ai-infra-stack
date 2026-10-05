@@ -1,0 +1,18 @@
+# nano-stack/mock-engine:t5 — C2-conformant stub engine (C4 §3: independent
+# image since v1.3; base = nano-stack/base:py312-slim per root/018).
+# Build context = stack root:  docker build -f nano-aibrix/Dockerfile.mock-engine .
+#
+# Layer order follows the root/024 logic: tooling (rarely changes) → manifests
+# → source (changes most often).
+FROM nano-stack/base:py312-slim
+
+# hatchling = wheel build backend (pyproject); pytest = C5 ruling ③ spirit —
+# the test runner lives in the image so LV1-b runs offline inside it.
+RUN pip install --no-cache-dir hatchling pytest
+
+COPY nano-aibrix/pyproject.toml /build/nano-aibrix/
+COPY nano-aibrix/src /build/nano-aibrix/src
+RUN pip install --no-cache-dir --no-deps --no-build-isolation /build/nano-aibrix \
+    && rm -rf /build
+
+CMD ["python3", "-m", "nano_aibrix.mock_engine"]
