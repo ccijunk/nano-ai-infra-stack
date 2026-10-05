@@ -1,7 +1,7 @@
 # T5 · nano-aibrix 平台层（gateway / routing / autoscaler / mock engine）设计
 
 状态：**DESIGN v3（2026-10-05，平台线转 Go——用户裁决 + C7 §1 判据落地，root/022）**｜v1（2026-10-04，algorithm-first）与 v2（C7 mapping 为纲）中分期 1/2 以 Python 交付（platform/001、002，LV1-b 34 passed）——**分期 3 以 Go 重写替代，Python 交付物由 git 历史保留**（语言决策演化 = 作品集证据）｜实现：`nano-aibrix/`（Go module + Python mock-engine 双载体）
-契约输入：**C2 v1.2**（H1/H2/H4）、C4 v1.3（gateway/autoscaler 静态多阶段 + distroless；mock-engine 独立行）、C5 v2.2（Go LV1：golang 容器 + vendor）、**C7 v1.0（root/019）**、root/022（语言裁决）
+契约输入：**C2 v1.2**（H1/H2/H4）、C4 v1.4（gateway/autoscaler 静态多阶段 + distroless；mock-engine 独立行；不提交 vendor）、C5 v2.3（Go LV1：golang 容器 + 模块缓存单例挂载）、**C7 v1.0（root/019）**、root/022（语言裁决）/ root/023（vendor 勘误）
 上游消费：T6（deploy/ 编排 + loadgen 压测打本网关）；demos/ 压测
 上游基座：无 nano 上游（PLAN 决策 8）→ folder 从零写；harness `repos/aibrix` 作只读源码映射
 
@@ -42,7 +42,7 @@ v2 按 C7 把 production mapping 立为设计之纲；v3 的增量 = **语言格
 
 ```
 nano-aibrix/
-├── go.mod                    # go 1.22（锚 aibrix go.mod 1.22.5）；vendor/ 入库（C5 v2.2）
+├── go.mod                    # go 1.22（锚 aibrix go.mod 1.22.5）；pin = go.sum，不提交 vendor（C5 v2.3 / root/023）
 ├── cmd/
 │   ├── gateway/main.go       # 对齐 aibrix cmd/plugins 形态
 │   └── autoscaler/main.go    # 对齐 aibrix cmd/controllers 形态（分期 3）
@@ -147,13 +147,13 @@ C2 v1.2 全兼容 stub（platform/001 交付，不变）：`ThreadingHTTPServer`
 | C2 H1 | 路由策略可插拔 | §2.1 `Strategy` 接口 + registry |
 | C2 H2 | error code 开放命名空间 | 网关透传；mock engine 的 code 集合即 C2 表 |
 | C2 H4 | 引擎请求作用域 | mock engine 无任何跨请求状态 |
-| C4 v1.3 | `gateway:t5`/`autoscaler:t5` 静态多阶段 + distroless；`mock-engine:t5` 独立行；R4 上下文 = stack 根 | §2 布局三个 Dockerfile；R6 自检 = `-version` / import 冒烟 |
-| C5 v2.2 | Go LV1-a（golang 容器 + vendor）；Python 替身 pytest；LV2 minikube | §4 验证标准 |
+| C4 v1.4 | `gateway:t5`/`autoscaler:t5` 静态多阶段 + distroless；`mock-engine:t5` 独立行；R4 上下文 = stack 根；不提交 vendor | §2 布局三个 Dockerfile；R6 自检 = `-version` / import 冒烟 |
+| C5 v2.3 | Go LV1-a（golang 容器 + `.cache/go-mod` 模块缓存单例挂载，root/023 勘误）；Python 替身 pytest；LV2 minikube | §4 验证标准 |
 | **C7 v1.0** | §1 mapping（含语言格论证）/ §1.1 通道矩阵 / §2.2 状态源红线 / §2.3 进程+镜像拓扑 / §4 通道与拓扑验收 | 全文——v3 = C7 + root/022 的首个全量应用 |
 
 ## 4. 验证标准
 
-**V1–V6（分期 1 语义，Go 重写复验，LV1-a = golang 容器 + vendor）**：断言语义与 platform/001 完全同源，载体换 Go——
+**V1–V6（分期 1 语义，Go 重写复验，LV1-a = golang 容器 + 模块缓存单例挂载）**：断言语义与 platform/001 完全同源，载体换 Go——
 
 | # | 断言（Go 形态） |
 |---|---|
