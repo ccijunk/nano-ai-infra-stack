@@ -31,6 +31,7 @@
 | triton | 随 torch | torch 依赖自动带入（T3 `triton>=3.0`） |
 | 通用 pip 源 | `https://pypi.tuna.tsinghua.edu.cn/simple` | 容器内实测 8.94 MB/s（§2.1 选源记录） |
 | torch 轮子源 | `https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/`（PEP 503 索引） | 容器内 9.77 MB/s；含 `torch-2.9.1+cu130` |
+| Go 工具链 | go 1.22（锚点：aibrix `go.mod` `go 1.22.5`）；模块依赖 `vendor/` 入库（LV1 `--network none` 可 `go test`）；构建期 `GOPROXY=https://goproxy.cn,direct` 兜底 | 平台线转 Go（root/022）：静态二进制 + distroless 对齐 aibrix 构建形态 |
 
 **反例记录（为什么不是 torch 2.14.1）**：① 违反 T4 的 `torch<2.10.0`；② **不存在** torch 2.14 的 flash-attn 预编译 wheel（cu130 index 只覆盖 torch 2.9 / 2.12；cu129/cu128 只覆盖 2.8 / 2.9）→ 只能源码编译 96 个 `.cu`，在笔记本上不可接受。torch 2.12 虽也有 wheel，但同样违反 T4 pin。故 **2.9.1 是唯一同时满足四组件且有 FA2 预编译 wheel 的点**。
 
@@ -51,9 +52,13 @@
 | `nano-stack/train:t2` | torch base | `nano-model` + `nano-deepspeed`（`--no-deps --no-build-isolation` 装 path dep） | train |
 | `nano-stack/engine:vllm` | torch base | flash-attn（§4）· transformers 4.56–4.57.3 · xxhash · nano-vllm | engine |
 | `nano-stack/engine:sglang` | torch base（或 devel 变体，见 §5） | flashinfer-python · sgl-kernel · apache-tvm-ffi · quack-kernels · fastapi · uvicorn · pyzmq · modelscope · accelerate · msgpack · prompt_toolkit · openai | engine |
-| `nano-stack/gateway:t5` | py312-slim | fastapi · uvicorn · httpx · prometheus_client | platform |
+| `nano-stack/gateway:t5` | 多阶段：`golang:1.22-bookworm` 构建 → `gcr.io/distroless/static:nonroot` | `CGO_ENABLED=0 go build`（对齐 aibrix `Dockerfile` L24/28）；`cmd/gateway` 静态二进制 | platform |
+| `nano-stack/autoscaler:t5` | 同 gateway（同一 Go module，`cmd/autoscaler`） | 分期 3 落地：client-go informer daemon | platform |
+| `nano-stack/mock-engine:t5` | py312-slim | `nano_aibrix.mock_engine`（Python，宿主锁定：vllm 进程替身） | platform |
 | `nano-stack/loadgen:t6` | py312-slim | httpx | platform |
 | `nano-stack/verify:gpu` | torch base | `deploy/cluster/verify-image/verify.py`（T0b 自检，已消除 cu126/py3.10 漂移） | root |
+
+**既批例外废止（v1.3，root/022）**：mock engine 原复用 `gateway:t5` 镜像换 command——gateway 转 Go 静态二进制后该载体消失，mock-engine 获独立镜像行。C7 §5 的例外清单随之收敛为空。
 
 ## 4. FlashAttention 获取策略（三层）
 
@@ -91,6 +96,8 @@
 | `engine:vllm` | `python3 -c "import flash_attn; from nanovllm import LLM"` |
 | `engine:sglang` | `python3 -c "import minisgl, flashinfer, sgl_kernel"` + 起 `--attention-backend fi` 做一次 1-token 生成 |
 | `train:t2` | `torchrun --version` + 单进程 1 step 冒烟 |
+| `gateway:t5` / `autoscaler:t5` | `docker run --rm <tag> --version`（main.go 实现 `-version` flag，打印版本退出） |
+| `mock-engine:t5` | `docker run --rm <tag> python3 -c "import nano_aibrix.mock_engine; print('mock ok')"` |
 
 ## 7. 变更流程
 
@@ -101,3 +108,4 @@
 | 1 | 2026-10-03 | 初版：单 base torch 2.9.1+cu130 统一四组件；base 归属迁至 `docker/`；FA 三层策略 |
 | 1.1 | 2026-10-04 | base 加 `pytest`（C5 裁决③：高频依赖进 base，挂载即测）；R4 澄清 L1 构建上下文 = `docker/`（L2 仍为 stack 根） |
 | 1.2 | 2026-10-04 | slim base 落盘（root/018）：§3 状态更新 + §6 自检行；无 pin 变更 |
+| 1.3 | 2026-10-05 | 平台线转 Go（root/022）：gateway/autoscaler = 静态多阶段 + distroless（§2 Go 工具链 pin）；mock-engine 独立镜像行，废止复用 gateway 例外；§6 Go 镜像自检行 |
