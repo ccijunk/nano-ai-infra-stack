@@ -126,9 +126,22 @@ func DesiredReplicas(current int32, m MetricsSnapshot, p ScalingPolicy) int32
 - **写回边界**：对齐 [workload_scale.go:212](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/controller/podautoscaler/workload_scale.go#L212) `SetDesiredReplicas`（决策→写回分界）——client-go scale client 写 engine Deployment 的 Scale subresource。
 - KPA 双轨列 stretch（§1 mapping 行已声明失效边界）。
 
+**指标选型（分期 3 DESIGN 输入；2026-10-05 裁决，platform/007；三态标注）**
+
+| 指标 | 生产锚点 | 反馈的物理量 | 缩放角色 |
+|---|---|---|---|
+| `nano_queue_depth` | vLLM waiting 计数（[scheduler.py:2805](file:///home/laeq/code/harness/training-ai-infra/repos/vllm/vllm/v1/core/sched/scheduler.py#L2805)）；gauge 家族 [loggers.py:498-503](file:///home/laeq/code/harness/training-ai-infra/repos/vllm/vllm/v1/metrics/loggers.py#L498-L503) | **负载**——请求数守恒量（L=λW），不受共享结构混淆（锚定） | 扩容 + **缩容的唯一负载触发**（决策） |
+| `nano_kv_cache_utilization` | `1 − free/total` 块级反推：[block_pool.py:869-880](file:///home/laeq/code/harness/training-ai-infra/repos/vllm/vllm/v1/core/block_pool.py#L869-L880) → [loggers.py:566-573](file:///home/laeq/code/harness/training-ai-infra/repos/vllm/vllm/v1/metrics/loggers.py#L566-L573) | **显存容量天花板**——共享块计一次；对共享结构敏感（锚定；歧义=f(负载,共享) 复合量，推断） | 扩容触发之一（max 合流）；**缩容仅作护栏**（池不满不缩），不作负载信号（决策） |
+| `nano_gateway_routed_total`/`nano_gateway_failover_total` | aibrix CounterVec 形态：[prefix_cache.go:79-119](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/plugins/gateway/algorithms/prefix_cache.go#L79-L119)、`/metrics` 挂载 [gateway.go:779](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/plugins/gateway/gateway.go#L779) | 路由分布 + 上游健康（锚定） | 网关自观测，不参与扩缩（决策） |
+| 观测组：`nano_ttft_seconds`/`nano_tpot_seconds`/token 计数/`nano_running_batch` | vLLM metrics logger 同名家族 | SLO 后视镜（滞后指标） | **不驱动扩缩**，只作效果验收读数（决策） |
+| prefix hit ratio（`PrefixCacheStats.queries/hits`，token 粒度） | [stats.py:115-129](file:///home/laeq/code/harness/training-ai-infra/repos/vllm/vllm/v1/metrics/stats.py#L115-L129)；get-and-reset [kv_cache_manager.py:238-248](file:///home/laeq/code/harness/training-ai-infra/repos/vllm/vllm/v1/core/kv_cache_manager.py#L238-L248) | 共享结构（锚定） | **未决（chunk 2 DESIGN）**：mock 无共享模型不造数；T3 真 engine 到位后可作缩容共谋证据（推断） |
+| CPU/GPU utilization | ——（无 vllm/aibrix 主信号地位） | 通用资源水位 | 不实现（推断：compute-bound 下满载 ≠ 过载，与 LLM 积压不相关） |
+
+裁决依据（推断层）：KV utilization 单独不可逆推请求数——scale-up 由 `DesiredReplicas` 双信号 max 兜底（queue 补"多而瘦"盲区），scale-down 无兜底，故缩容触发只用 queue_depth。KV 低 ≠ 真闲（共享率升高同样拉低读数），且摘 pod 销毁 prefix cache → 剩余 pod 全量重算 → 两信号反弹（flapping）；时机不对称：上行即时、下行需 stabilization window（K8s HPA 默认 300s，通用知识）——**窗口取值 chunk 2 DESIGN 裁决**；摘除协议参照 aibrix drain（[podset_controller.go:45](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/controller/podset/podset_controller.go#L45)）。
+
 ### 2.4 指标（`internal/metrics`，Go 重写）
 
-- 引擎 `/metrics` 解析：`expfmt.TextParser`（Prometheus text format 0.0.4，C2 §metrics 7 项 `nano_*`）→ `map[string]map[string]float64`（label 值对 → 值）。
+- 引擎 `/metrics` 解析：**直接移植 Python 解析器**（malformed 行跳过不 crash + 扁平 `name→samples` 视图；platform/006 偏差①——设计原定 `expfmt.TextParser`，因其 typed families 报错语义与 C2 契约不符而弃）→ Prometheus text format 0.0.4，C2 §metrics 8 项 `nano_*`。
 - 网关自导出：`client_golang` + `promhttp`——`nano_gateway_routed_total{strategy,pod}` counter（计数 = 转发尝试含失败，platform/002 语义保持）。
 
 ### 2.5 mock engine（`src/nano_aibrix/mock_engine.py`，Python 留守，已交付）
