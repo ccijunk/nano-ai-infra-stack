@@ -101,7 +101,7 @@ type Provider interface {
 
 - **static provider（分期 2 形态的 Go 重写）**：`--engines` 逗号分隔 + 按需 `/metrics` scrape；不可达 pod 保留空 Metrics。
 - **informer provider（分期 3）**：client-go `SharedInformerFactory` → `Pods().Informer()` + `WaitForCacheSync`——生产同款库同款模式（informers.go L69-93）。**C7 §3 红线：不得定时全量拉取伪装**。
-- **未决项②（保留，分期 3 DESIGN 裁决）**：scale-from-zero 触发源——0 pod → 无 scrape 序列 → autoscaler 无信号可算（HPA 公式 current=0→1 只解决算术不解决触发）；候选：网关 502/503 计数反推、Prometheus `absent()` 告警、预留 1 pod 底线放弃真 zero。aibrix KPA 靠自家 metrics pipeline（queue-proxy 形态），nano 无此组件。
+- **scale-from-zero 触发源（已裁决，platform/008；原未决项②收敛）**：信号由**非零组件（gateway）**产生，autoscaler 经 Prometheus 消费——gateway 新增 `nano_gateway_no_upstream_total` counter（`ErrNoReadyPod` → 502 时递增；现有 routed/failover 计数均不发（无转发尝试），复用它们会污染语义）→ autoscaler 侧 `rate(...)>0`（短窗）→ 无论引擎指标有无，desired ≥ 1；首个 pod 就绪后正常双信号接管。gateway 保持零 K8s 依赖（镜像边界不动）；请求排队/activator 形态声明不做（C2 网关只转发，502 即拒绝）。被否候选：`absent()` 告警做控制面（延迟不可控）、预留 1 pod 底线（与 V12 to-zero 冲突）、gateway 直调 Scale API（拖 client-go/RBAC 进 gateway）。aibrix KPA 同题解法 = queue-proxy activator（nano 无此组件，gateway 即 activator 信号源）。
 - （v2 未决项①已收敛：client-go，root/022 裁决②。）
 
 ### 2.3 autoscaler（`internal/autoscaler` + `cmd/autoscaler`，分期 3）
@@ -125,6 +125,10 @@ func DesiredReplicas(current int32, m MetricsSnapshot, p ScalingPolicy) int32
 - **指标源**：kube-prometheus-stack 查询（client_golang/api）。
 - **写回边界**：对齐 [workload_scale.go:212](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/controller/podautoscaler/workload_scale.go#L212) `SetDesiredReplicas`（决策→写回分界）——client-go scale client 写 engine Deployment 的 Scale subresource。
 - KPA 双轨列 stretch（§1 mapping 行已声明失效边界）。
+- **分期 3 三项裁决（platform/008，用户批 "according to your recommendation"）**：
+  - **① stabilization window**：autoscaler flag `--stabilization-window`；机制 = K8s HPA 下行取窗口内推荐值最大、上行即时（锚 K8s HPA 行为，通用知识）；生产默认 **300s**（K8s 默认值）；V12 测试 override 30s（declared 测试加速，K8s e2e 同款）。
+  - **② scale-from-zero**：见 §2.2——gateway `nano_gateway_no_upstream_total` 信号源。
+  - **③ hit ratio 缩容门：接口预留 + 降级运行**——chunk 2 缩容 = queue-only + 窗口（结构盲，declared）；`DesiredReplicas` 缩容路径预留 hit-ratio 输入挂点，T3 真 engine 暴露 `PrefixCacheStats` 兼容指标后启用；不阻塞于 T3（平台线不被引擎线卡死）。
 
 **指标选型（分期 3 DESIGN 输入；2026-10-05 裁决，platform/007；三态标注）**
 
