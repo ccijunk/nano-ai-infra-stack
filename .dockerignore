@@ -10,3 +10,4 @@ notes/
 scenarios/
 *.md
 !README.md
+!nano-vllm/README.md

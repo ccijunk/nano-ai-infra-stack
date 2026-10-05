@@ -1,0 +1,39 @@
+# T3e · LV2 模型供给：loader Job 合成 C1 fixture → PVC（裁决⑥：loader 写、消费端只读挂，幂等可重跑）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: engine-model
+  labels:
+    app: engine-vllm
+spec:
+  accessModes: [ReadWriteMany]  # minikube hostpath provisioner 支持 RWX
+  resources:
+    requests:
+      storage: 64Mi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: engine-model-loader
+  labels:
+    app: engine-vllm
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: engine-model-loader
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: loader
+          image: nano-stack/engine:vllm
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "/opt/nano-vllm/tests/c1_fixture.py", "/data/model"]  # 幂等：模型文件已存在即跳过
+          volumeMounts:
+            - name: model
+              mountPath: /data
+      volumes:
+        - name: model
+          persistentVolumeClaim:
+            claimName: engine-model

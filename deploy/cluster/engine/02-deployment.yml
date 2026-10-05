@@ -1,0 +1,44 @@
+# T3e · engine Deployment：GPU pod（time-slice 名额 1/4），模型从 PVC 只读挂载（loader Job 供给）
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: engine-vllm
+  labels:
+    app: engine-vllm
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: engine-vllm
+  template:
+    metadata:
+      labels:
+        app: engine-vllm
+    spec:
+      containers:
+        - name: server
+          image: nano-stack/engine:vllm
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-m", "nanovllm.server", "/data/model", "--port", "8000"]
+          ports:
+            - containerPort: 8000
+          readinessProbe:  # /health ready 即可接流量（引擎 init 含 dist 起组 + CUDA graph warmup）
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 3
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: model
+              mountPath: /data
+              readOnly: true
+      volumes:
+        - name: model
+          persistentVolumeClaim:
+            claimName: engine-model

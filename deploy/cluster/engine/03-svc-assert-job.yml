@@ -1,0 +1,38 @@
+# T3e · Service + 断言 Job：断言 pod 无 GPU（只发 HTTP，不占 time-slice 名额），
+# 复用 LV1 同组断言（C5 R5）：NANO_BASE_URL 指向 Service，test_t3c.py 原样跑
+apiVersion: v1
+kind: Service
+metadata:
+  name: engine-svc
+  labels:
+    app: engine-vllm
+spec:
+  selector:
+    app: engine-vllm
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: engine-assert
+  labels:
+    app: engine-vllm
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: engine-assert
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: assert
+          image: nano-stack/engine:vllm
+          imagePullPolicy: IfNotPresent
+          workingDir: /opt/nano-vllm
+          env:
+            - name: NANO_BASE_URL
+              value: http://engine-svc:8000
+          command: ["python3", "-u", "-m", "pytest", "tests/test_t3c.py", "-v", "--tb=short"]  # 退出码 0 = E-E1 绿（R4）
