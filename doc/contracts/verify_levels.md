@@ -1,6 +1,6 @@
 # C5 · 验证契约（verify levels）
 
-状态：**v2.2 · root 线冻结（2026-10-05）**｜执行者：全部线｜载体：本文件 + 各组件 `tests/` + 各线 `deploy/<component>/`
+状态：**v2.3 · root 线冻结（2026-10-05）**｜执行者：全部线｜载体：本文件 + 各组件 `tests/` + 各线 `deploy/<component>/`
 定位：C1/C2/C3 管**代码间**对接，C4 管**镜像怎么建**，C5 管**"改完代码怎么证明它对"**。与 C4 同类——流程与工具约定，不联网任何代码，**不构成串行边**：各线读完本文件即可自行验证。
 裁决史：v1 在 review 中删除；本版按裁决 ①③④ 重写，v2.1 补裁决 ⑥（LV2 dataset 定案）（记录：`doc/topics/c5_verify_contract.md` §7）。
 
@@ -34,7 +34,7 @@
 | **LV2** | 集成/端到端 | build L2 → `minikube image load` → 集群内 Job 断言 | 分钟 | 交付形态、跨组件链路 |
 
 - **禁止跳级**：不得跳过 LV1 直接跑 LV2；例外仅当问题只能在集群复现，且记录里写明理由。
-- **Go 组件 LV1-a**（v2.2，root/022）：镜像 `golang:1.22-bookworm`，`go test ./... -mod=vendor`——`vendor/` 入库保证 `--network none` 可跑；退出码 + `ok/FAIL` 行满足 R4。同一 Go module 的 Python 测试替身（mock engine）仍走 pytest 行。
+- **Go 组件 LV1-a**（v2.3 勘误，root/023）：镜像 `golang:1.22-bookworm` + **模块缓存单例挂载** `.cache/go-mod → /go/pkg/mod`（HF `.cache/` 同款模式：宿主单例、gitignore、容器内预取一次、之后 `--network none` 可跑）；依赖 pin = go.sum（缓存按 hash 对内容寻址），**不提交 vendor/**（aibrix 不提交——生产锚点反向）。退出码 + `ok/FAIL` 行满足 R4。同一 Go module 的 Python 测试替身（mock engine）仍走 pytest 行。
 
 ## 3. R3 挂载运行的规范形式
 
@@ -47,10 +47,16 @@ docker run --rm --network none \
   -v "$PWD/.cache":/opt/cache -e HF_HOME=/opt/cache/hf \
   nano-stack/base:torch-cu13-py312 python3 -m pytest <组件>/tests -q
 
-# LV1-a（Go 组件，v2.2 root/022）：vendor 离线 + 挂载树 live 代码压过镜像内副本
+# LV1-a 预取（联网一次，同 HF .cache/ 预取形态；fresh clone / go.sum 变更后重跑）
+docker run --rm -v "$PWD":/w -w /w/nano-aibrix \
+  -v "$PWD/.cache/go-mod":/go/pkg/mod -e GOPROXY=https://goproxy.cn,direct \
+  golang:1.22-bookworm go mod download
+
+# LV1-a（Go 组件，v2.3 root/023）：模块缓存单例 + 挂载树 live 代码压过镜像内副本
 docker run --rm --network none \
   -v "$PWD":/w -w /w/nano-aibrix \
-  golang:1.22-bookworm go test ./... -mod=vendor
+  -v "$PWD/.cache/go-mod":/go/pkg/mod \
+  golang:1.22-bookworm go test ./...
 
 # LV1-b：组件依赖
 docker run --rm --network none \
@@ -107,7 +113,7 @@ docker run --rm --gpus all \
 | nano-deepspeed（T2） | `base`（单进程）/ `train:t2`（分布式） | Job：`torchrun` 2 进程 + 1 step | loss 下降、ckpt 按 C1 写出 |
 | nano-vllm（T3） | `engine:vllm` | Deployment + `/v1/completions` 请求 | C2 一致性 + `/metrics` schema |
 | mini-sglang（T4） | `engine:sglang` | Deployment + 同 C2 断言集 | 与 T3 同权重同 seed 输出一致 |
-| nano-aibrix（T5） | Go 代码：`golang:1.22-bookworm`（vendor）；mock-engine（Python 替身）：`base:py312-slim` | gateway Deployment（Go 静态）+ mock-engine Deployment（C4 v1.3 起独立镜像） | 路由命中 + 指标上报 |
+| nano-aibrix（T5） | Go 代码：`golang:1.22-bookworm`（`.cache/go-mod` 挂载）；mock-engine（Python 替身）：`base:py312-slim` | gateway Deployment（Go 静态）+ mock-engine Deployment（C4 v1.3 起独立镜像） | 路由命中 + 指标上报 |
 | loadgen（T6） | `loadgen:t6` | Job 压 T5 | p95 / 错误率阈值 |
 
 ## 7. R7 归属与变更
@@ -124,3 +130,4 @@ docker run --rm --gpus all \
 | 2 | 2026-10-04 | 按裁决重写：**④ 大依赖单例共享为纲**（§0 共享机制表 + 反例教材）、R1 换命令形态判据、**③ pytest 进 base**、**① `.cache/` 挂载定型**（含容器内预取与 revision pin）；新增 LV2 dataset 开放点（T2 前收口） |
 | 2.1 | 2026-10-04 | **⑥ LV2 dataset 定案**：loader Job 写 PVC（幂等 + checksum skip）+ 消费 pod 只读挂；§0 dataset 行同步；`minikube mount`/`docker cp` 弃为主路径 |
 | 2.2 | 2026-10-05 | Go 组件 LV1 形态（root/022）：`golang:1.22-bookworm` + `-mod=vendor` 离线（§2/§3）；§6 nano-aibrix 行拆分（Go / Python 双载体） |
+| 2.3 | 2026-10-05 | 勘误（root/023）：撤销 vendor 入库——aibrix 不提交 vendor（生产锚点反向）；Go LV1-a 改模块缓存单例挂载 `.cache/go-mod → /go/pkg/mod`（HF `.cache/` 同款模式，含容器内预取命令） |
