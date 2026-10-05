@@ -31,7 +31,7 @@
 | triton | 随 torch | torch 依赖自动带入（T3 `triton>=3.0`） |
 | 通用 pip 源 | `https://pypi.tuna.tsinghua.edu.cn/simple` | 容器内实测 8.94 MB/s（§2.1 选源记录） |
 | torch 轮子源 | `https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/`（PEP 503 索引） | 容器内 9.77 MB/s；含 `torch-2.9.1+cu130` |
-| Go 工具链 | go 1.22（锚点：aibrix `go.mod` `go 1.22.5`）；**不提交 vendor/**（aibrix 同样不提交——生产锚点反向，root/023）；依赖 pin = go.sum（模块缓存按 hash 对内容寻址）；构建期 `GOPROXY=https://goproxy.cn,direct` 兜底；**构建降噪**（root/024）：go.mod/go.sum 先拷、`go mod download` 单独成层——源码改动命中层缓存不重下（生产锚点 = aibrix `Dockerfile` L7-12 原注释）；BuildKit cache mount 可选（aibrix 未用） | 平台线转 Go（root/022/023）：静态二进制 + distroless 对齐 aibrix 构建形态 |
+| Go 工具链 | go 指令 `1.25.0`，构建镜像 `golang:1.27-bookworm`（决策，root/025：aibrix 的 `go 1.22.5` pin 只继承构建**形态**，不继承版本——1.22 已 EOL 且依赖修复被 go 指令墙挡死；1.27 在支持窗口内）；**不提交 vendor/**（aibrix 同样不提交——生产锚点反向，root/023）；依赖 pin = go.sum（模块缓存按 hash 对内容寻址）；构建期 `GOPROXY=https://goproxy.cn,direct` 兜底；**构建降噪**（root/024）：go.mod/go.sum 先拷、`go mod download` 单独成层——源码改动命中层缓存不重下（生产锚点 = aibrix `Dockerfile` L7-12 原注释）；BuildKit cache mount 可选（aibrix 未用） | 平台线转 Go（root/022/023）：静态二进制 + distroless 对齐 aibrix 构建形态；版本现代化（root/025） |
 
 **反例记录（为什么不是 torch 2.14.1）**：① 违反 T4 的 `torch<2.10.0`；② **不存在** torch 2.14 的 flash-attn 预编译 wheel（cu130 index 只覆盖 torch 2.9 / 2.12；cu129/cu128 只覆盖 2.8 / 2.9）→ 只能源码编译 96 个 `.cu`，在笔记本上不可接受。torch 2.12 虽也有 wheel，但同样违反 T4 pin。故 **2.9.1 是唯一同时满足四组件且有 FA2 预编译 wheel 的点**。
 
@@ -52,7 +52,7 @@
 | `nano-stack/train:t2` | torch base | `nano-model` + `nano-deepspeed`（`--no-deps --no-build-isolation` 装 path dep） | train |
 | `nano-stack/engine:vllm` | torch base | flash-attn（§4）· transformers 4.56–4.57.3 · xxhash · nano-vllm | engine |
 | `nano-stack/engine:sglang` | torch base（或 devel 变体，见 §5） | flashinfer-python · sgl-kernel · apache-tvm-ffi · quack-kernels · fastapi · uvicorn · pyzmq · modelscope · accelerate · msgpack · prompt_toolkit · openai | engine |
-| `nano-stack/gateway:t5` | 多阶段：`golang:1.22-bookworm` 构建 → `gcr.io/distroless/static:nonroot` | `CGO_ENABLED=0 go build`（对齐 aibrix `Dockerfile` L24/28）；`cmd/gateway` 静态二进制 | platform |
+| `nano-stack/gateway:t5` | 多阶段：`golang:1.27-bookworm` 构建（root/025）→ `gcr.io/distroless/static:nonroot` | `CGO_ENABLED=0 go build`（对齐 aibrix `Dockerfile` L24/28）；`cmd/gateway` 静态二进制 | platform |
 | `nano-stack/autoscaler:t5` | 同 gateway（同一 Go module，`cmd/autoscaler`） | 分期 3 落地：client-go informer daemon | platform |
 | `nano-stack/mock-engine:t5` | py312-slim | `nano_aibrix.mock_engine`（Python，宿主锁定：vllm 进程替身） | platform |
 | `nano-stack/loadgen:t6` | py312-slim | httpx | platform |
@@ -111,3 +111,4 @@
 | 1.3 | 2026-10-05 | 平台线转 Go（root/022）：gateway/autoscaler = 静态多阶段 + distroless（§2 Go 工具链 pin）；mock-engine 独立镜像行，废止复用 gateway 例外；§6 Go 镜像自检行 |
 | 1.4 | 2026-10-05 | §2 Go 行勘误（root/023）：撤销 vendor/ 入库——aibrix 不提交 vendor（生产锚点反向）；pin = go.sum + 模块缓存单例（`.cache/go-mod`，C5 v2.3） |
 | 1.5 | 2026-10-05 | §2 Go 行追加构建降噪规则（root/024）：go.mod/go.sum 先拷 + `go mod download` 单独成层（层缓存）；BuildKit cache mount 标注可选 |
+| 1.6 | 2026-10-05 | §2/§3 Go 版本现代化（root/025）：go 指令 1.22→1.25，构建镜像 golang:1.22→1.27-bookworm——aibrix 版本 pin 不属于形态保真继承范围（1.22 EOL + 依赖修复被 go 指令墙挡死）；govulncheck 全层级归零 |
