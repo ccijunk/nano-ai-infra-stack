@@ -76,7 +76,7 @@ fnv1a 用 aibrix 同款常数（offset 14695981039346656037 / prime 109951162821
 
 **分期 3 演进（本版新增设计，形态细节归分期 3 DESIGN）**：
 
-- 状态源从「启动参数」换为「list-watch 模式」——对齐 §1 第三行生产对标；**C7 §3 红线：不得定时全量拉取伪装 informer**。
+- 状态源从「启动参数」换为「list-watch 模式」——对齐 §1 第三行生产对标；**C7 §3 红线：不得定时全量拉取伪装 informer**。来源标注（root/021 勘误后）：PLAN L162 的 list-watch 锚仅指 autoscaler controller；**网关换源是本设计的决策**（依据 = 生产对标 `informers.go` L69-93 + 分期 3 必要性：autoscaler 扩出的新 pod 静态表不可见），分期 3 DESIGN 连同未决项①②一并正式裁决。
 - **未决项 ①（三态纪律，不预支）**：K8s 客户端形态——python client 库 vs 裸 watch HTTP API，分期 3 DESIGN 定；判据候选：依赖重量（python client 拖入 pydantic/urllib3 全家桶）vs 裸 watch 的 list-watch 协议实现成本（resourceVersion 续播、410 Gone 重连）。
 - **未决项 ②**：scale-from-zero 触发源——0 pod → 无 scrape 序列 → autoscaler 无信号可算（v1 公式 current=0→1 只解决算术，不解决触发）；aibrix KPA 靠自家 metrics pipeline（queue-proxy 形态），nano 无此组件，分期 3 DESIGN 定（候选：网关 502/503 计数反推、Prometheus `absent()` 告警、预留 1 pod 底线放弃真 zero）。
 
