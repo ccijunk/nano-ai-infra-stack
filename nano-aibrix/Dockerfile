@@ -5,6 +5,10 @@
 # Build the gateway binary
 FROM golang:1.27-bookworm AS builder
 
+# C4 v1.5: proxy.golang.org is unreachable from the build network; goproxy.cn
+# is the declared GOPROXY fallback.
+ENV GOPROXY=https://goproxy.cn,direct
+
 ARG TARGETOS
 ARG TARGETARCH
 

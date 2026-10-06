@@ -14,7 +14,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"nano-aibrix/internal/metrics"
+	"nano-aibrix/internal/pool"
+	"nano-aibrix/internal/strategy"
 )
 
 // ---- stub engine -------------------------------------------------------
@@ -377,4 +381,81 @@ func routedCountsRaw(t *testing.T, ts *httptest.Server) string {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return string(b)
+}
+
+// ---- platform/008 ② — no-upstream demand signal ------------------------
+
+// fakePool is a Provider stub for pool states the static provider cannot
+// express (zero ready pods — the scale-from-zero state).
+type fakePool struct {
+	pods []strategy.PodView
+}
+
+func (f *fakePool) Pods() []strategy.PodView { return f.pods }
+func (f *fakePool) Ready() bool              { return true }
+
+func newGatewayWithPool(t *testing.T, p pool.Provider, strategyName string) (*Server, *httptest.Server) {
+	t.Helper()
+	srv, err := NewWithPool(p, strategyName, prometheus.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return srv, ts
+}
+
+// zero ready pods → 502 gateway_unreachable + no_upstream fires; routed and
+// failover stay absent (no forward attempt happened — exactly why they cannot
+// serve as the demand signal, platform/008 ruling ②).
+func TestNoUpstreamCounter(t *testing.T) {
+	_, gw := newGatewayWithPool(t, &fakePool{}, "round_robin")
+
+	resp := post(gw, `{"model":"nano-model","prompt":"hi"}`, nil)
+	b := body(resp)
+	if resp.StatusCode != 502 {
+		t.Fatalf("status = %d, body %s", resp.StatusCode, b)
+	}
+	var e struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(b, &e)
+	if e.Error.Code != "gateway_unreachable" {
+		t.Fatalf("code = %q, want gateway_unreachable", e.Error.Code)
+	}
+
+	snap := metrics.Parse(string(routedCountsRaw(t, gw)))
+	up, ok := snap["nano_gateway_no_upstream_total"]
+	if !ok || len(up) != 1 || up[0].Value != 1 {
+		t.Fatalf("nano_gateway_no_upstream_total = %v, want one sample with value 1", up)
+	}
+	if _, ok := snap["nano_gateway_routed_total"]; ok {
+		t.Fatal("routed family must stay absent on the no-ready-pod path (lazy materialization)")
+	}
+	if _, ok := snap["nano_gateway_failover_total"]; ok {
+		t.Fatal("failover family must stay absent on the no-ready-pod path")
+	}
+}
+
+// a served request must not touch no_upstream. Unlike CounterVec children, a
+// plain counter is born at 0 and always present in the exposition — the
+// autoscaler's rate()>0 query gets a constant-zero series instead of having
+// to handle absent() (platform/008 ruling ②).
+func TestNoUpstreamUntouchedOnSuccess(t *testing.T) {
+	c := spawnEngines(t, nil)
+	_, gw := newGateway(t, c.addrs, "round_robin")
+
+	resp := post(gw, `{"model":"nano-model","prompt":"hi"}`, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	body(resp)
+
+	snap := metrics.Parse(string(routedCountsRaw(t, gw)))
+	up, ok := snap["nano_gateway_no_upstream_total"]
+	if !ok || len(up) != 1 || up[0].Value != 0 {
+		t.Fatalf("nano_gateway_no_upstream_total = %v, want one series at 0", up)
+	}
 }

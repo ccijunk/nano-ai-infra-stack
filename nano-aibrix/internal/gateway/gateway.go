@@ -6,7 +6,9 @@
 // pass responses and error bodies through UNCHANGED (C2 H2) → on connection
 // failure or 503 engine_overloaded, fail over to the next pod (each pod
 // tried at most once, strategy's choice first) → export gateway-own metrics
-// (nano_gateway_routed_total{strategy,pod} counts every forward attempt).
+// (nano_gateway_routed_total{strategy,pod} counts every forward attempt;
+// nano_gateway_no_upstream_total counts requests that found no ready pod —
+// the scale-from-zero demand signal, platform/008 ruling ②).
 //
 // The gateway never validates or rewrites C2 payloads — engines own the
 // contract (H4: request-scoped). Raw request bodies are forwarded byte-
@@ -45,9 +47,10 @@ type Server struct {
 	strategyName string
 	client       *http.Client
 
-	reg      *prometheus.Registry
-	routed   *prometheus.CounterVec
-	failover *prometheus.CounterVec
+	reg        *prometheus.Registry
+	routed     *prometheus.CounterVec
+	failover   *prometheus.CounterVec
+	noUpstream prometheus.Counter
 }
 
 // New builds a Server with its own Prometheus registry (Python-parity: one
@@ -56,12 +59,20 @@ func New(engineAddrs []string, strategyName string) (*Server, error) {
 	return NewWithRegistry(engineAddrs, strategyName, prometheus.NewRegistry())
 }
 
-// NewWithRegistry builds a Server over an explicit registry (tests inject one).
+// NewWithRegistry builds a Server over the static provider and an explicit
+// registry (tests inject one).
 func NewWithRegistry(engineAddrs []string, strategyName string, reg *prometheus.Registry) (*Server, error) {
 	p, err := pool.NewStatic(engineAddrs)
 	if err != nil {
 		return nil, err
 	}
+	return NewWithPool(p, strategyName, reg)
+}
+
+// NewWithPool builds a Server over a caller-supplied Provider — the seam the
+// phase-3 informer provider plugs into (§2.2 B ruling) and tests use to fake
+// pool states the static provider cannot express (e.g. zero ready pods).
+func NewWithPool(p pool.Provider, strategyName string, reg *prometheus.Registry) (*Server, error) {
 	s, err := strategy.Build(strategyName)
 	if err != nil {
 		return nil, err
@@ -83,8 +94,12 @@ func NewWithRegistry(engineAddrs []string, strategyName string, reg *prometheus.
 			Name: "nano_gateway_failover_total",
 			Help: "Attempts that failed (connect error or 503) and moved to the next pod.",
 		}, []string{"strategy", "pod"}),
+		noUpstream: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "nano_gateway_no_upstream_total",
+			Help: "Completions requests that found no ready pod and ended 502 gateway_unreachable (scale-from-zero demand signal, platform/008).",
+		}),
 	}
-	reg.MustRegister(srv.routed, srv.failover)
+	reg.MustRegister(srv.routed, srv.failover, srv.noUpstream)
 	return srv, nil
 }
 
@@ -146,6 +161,12 @@ func (s *Server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 
 	order := s.routeOrder(model, r.Header)
+	if len(order) == 0 {
+		// ErrNoReadyPod: no forward attempt happens (routed/failover stay
+		// silent by design) — this counter is the only demand evidence for
+		// the autoscaler's scale-from-zero rule (platform/008 ruling ②).
+		s.noUpstream.Inc()
+	}
 	var lastStatus int
 	var lastBody []byte
 	var lastCT string

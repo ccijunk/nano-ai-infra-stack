@@ -1,0 +1,247 @@
+// Reconciler decision-loop tests: fakes for MetricsSource / Scaler /
+// DownscaleGuard + a synthetic clock driven through Reconcile(now).
+// Semantics under test = impl-record/platform/008 rulings ①②③.
+package autoscaler
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+// ---- fakes -------------------------------------------------------------
+
+type fakeSource struct {
+	snap MetricsSnapshot
+	err  error
+}
+
+func (f *fakeSource) Snapshot() (MetricsSnapshot, error) { return f.snap, f.err }
+
+type fakeScaler struct {
+	cur   int32
+	wrote []int32
+}
+
+func (f *fakeScaler) Replicas() (int32, error) { return f.cur, nil }
+func (f *fakeScaler) Write(n int32) error {
+	f.wrote = append(f.wrote, n)
+	f.cur = n
+	return nil
+}
+
+type vetoGuard struct{ allow bool }
+
+func (v vetoGuard) AllowDownscale(MetricsSnapshot) bool { return v.allow }
+
+var testPolicy = ScalingPolicy{
+	MinReplicas:         0,
+	MaxReplicas:         10,
+	TargetQueueDepth:    2,
+	TargetKVUtilization: 0.5,
+}
+
+func demandAlways(v bool) func() (bool, error) {
+	return func() (bool, error) { return v, nil }
+}
+
+// ---- ① scale-up bypasses the window ------------------------------------
+
+func TestReconcileScaleUpImmediate(t *testing.T) {
+	src := &fakeSource{snap: MetricsSnapshot{QueueDepth: 6}}
+	sc := &fakeScaler{cur: 3}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+
+	out, err := r.Reconcile(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// ceil(3 * 6 / 2) = 9
+	if !out.Wrote || out.Applied != 9 || out.Reason != "scale_up" {
+		t.Fatalf("outcome = %+v, want scale_up to 9", out)
+	}
+	if len(sc.wrote) != 1 || sc.wrote[0] != 9 {
+		t.Fatalf("writes = %v, want [9]", sc.wrote)
+	}
+}
+
+// ---- ② gateway demand floor (scale-from-zero) ---------------------------
+
+func TestReconcileDemandFloorFromZero(t *testing.T) {
+	src := &fakeSource{snap: MetricsSnapshot{}} // zero pods → zero metrics
+	sc := &fakeScaler{cur: 0}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+	r.Demand = demandAlways(true)
+
+	out, err := r.Reconcile(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// formula alone: ceil(1 * 0 / 2) = 0 → demand floor lifts it to 1
+	if !out.Wrote || out.Applied != 1 || out.Recommend != 1 {
+		t.Fatalf("outcome = %+v, want demand floor to 1", out)
+	}
+}
+
+func TestReconcileDemandFloorHoldsAtOne(t *testing.T) {
+	src := &fakeSource{snap: MetricsSnapshot{}}
+	sc := &fakeScaler{cur: 1}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+	r.Demand = demandAlways(true)
+
+	out, err := r.Reconcile(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// rec = 1 == cur → hold; the window keeps 1 so the deployment never
+	// walks to zero while demand persists (V12 from-zero counterpart).
+	if out.Wrote || out.Current != 1 || out.Reason != "hold" {
+		t.Fatalf("outcome = %+v, want hold at 1", out)
+	}
+	if max := r.Window.Observe(time.Now(), 0); max < 1 {
+		t.Fatalf("window lost the demand-floor recommendation: max = %d", max)
+	}
+}
+
+// without demand, zero metrics walk the deployment to zero (V12 to-zero).
+func TestReconcileToZeroWithoutDemand(t *testing.T) {
+	src := &fakeSource{snap: MetricsSnapshot{}}
+	sc := &fakeScaler{cur: 1}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+
+	out, err := r.Reconcile(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Wrote || out.Applied != 0 || out.Reason != "scale_down_window" {
+		t.Fatalf("outcome = %+v, want scale_down_window to 0", out)
+	}
+}
+
+// ---- ① downscale stabilization window -----------------------------------
+
+// hot window blocks the downscale; after it drains the write lands on the
+// window max, not the latest recommendation.
+func TestReconcileDownscaleWindow(t *testing.T) {
+	t0 := time.Now()
+	src := &fakeSource{snap: MetricsSnapshot{QueueDepth: 6}}
+	sc := &fakeScaler{cur: 3}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+
+	// t0: queue pressure → immediate scale-up to 9
+	if _, err := r.Reconcile(t0); err != nil {
+		t.Fatal(err)
+	}
+	// t0+10s: load gone (rec 0) but t0's 9 is still inside the window → hold
+	src.snap = MetricsSnapshot{}
+	out, err := r.Reconcile(t0.Add(10 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Wrote || out.WindowMax != 9 || out.Reason != "hold" {
+		t.Fatalf("outcome = %+v, want hold behind window max 9", out)
+	}
+	// t0+40s: t0 aged out (window 30s) → scale down to the window max 0
+	out, err = r.Reconcile(t0.Add(40 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Wrote || out.Applied != 0 || out.Reason != "scale_down_window" {
+		t.Fatalf("outcome = %+v, want scale_down_window to 0", out)
+	}
+	if len(sc.wrote) != 2 || sc.wrote[0] != 9 || sc.wrote[1] != 0 {
+		t.Fatalf("writes = %v, want [9 0]", sc.wrote)
+	}
+}
+
+// intermediate recommendations never override an older, higher one while it
+// is still in the window — the downscale lands on the max (flapping guard).
+func TestReconcileDownscaleLandsOnWindowMax(t *testing.T) {
+	t0 := time.Now()
+	src := &fakeSource{snap: MetricsSnapshot{QueueDepth: 6}} // rec 9 at cur 3
+	sc := &fakeScaler{cur: 3}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+
+	if _, err := r.Reconcile(t0); err != nil {
+		t.Fatal(err)
+	}
+	// t0+10s: rec = ceil(9 * 0.8 / 2) = 4, window max 9 → hold
+	src.snap = MetricsSnapshot{QueueDepth: 0.8}
+	out, err := r.Reconcile(t0.Add(10 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Wrote || out.WindowMax != 9 {
+		t.Fatalf("outcome = %+v, want hold behind 9", out)
+	}
+	// t0+40s: only the 4s remain → downscale lands on 4, not 0
+	out, err = r.Reconcile(t0.Add(40 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Wrote || out.Applied != 4 || out.Reason != "scale_down_window" {
+		t.Fatalf("outcome = %+v, want scale_down_window to 4", out)
+	}
+	if len(sc.wrote) != 2 || sc.wrote[1] != 4 {
+		t.Fatalf("writes = %v, want [... 4]", sc.wrote)
+	}
+}
+
+// ---- ③ downscale guard veto ---------------------------------------------
+
+func TestReconcileGuardVeto(t *testing.T) {
+	src := &fakeSource{snap: MetricsSnapshot{}}
+	sc := &fakeScaler{cur: 3}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+	r.Guard = vetoGuard{allow: false}
+
+	out, err := r.Reconcile(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Wrote || out.Reason != "downscale_veto" || out.Current != 3 {
+		t.Fatalf("outcome = %+v, want vetoed downscale", out)
+	}
+	if len(sc.wrote) != 0 {
+		t.Fatalf("writes = %v, want none", sc.wrote)
+	}
+
+	r.Guard = vetoGuard{allow: true}
+	out, err = r.Reconcile(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Wrote || out.Applied != 0 {
+		t.Fatalf("outcome = %+v, want allowed downscale to 0", out)
+	}
+}
+
+// ---- error paths write nothing ------------------------------------------
+
+func TestReconcileSourceErrorNoWrite(t *testing.T) {
+	src := &fakeSource{err: errors.New("prometheus down")}
+	sc := &fakeScaler{cur: 3}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+	r.Demand = demandAlways(true)
+
+	if _, err := r.Reconcile(time.Now()); err == nil {
+		t.Fatal("want error from snapshot failure")
+	}
+	if len(sc.wrote) != 0 {
+		t.Fatalf("writes = %v, want none on source error", sc.wrote)
+	}
+}
+
+func TestReconcileDemandProbeErrorNoWrite(t *testing.T) {
+	src := &fakeSource{snap: MetricsSnapshot{}}
+	sc := &fakeScaler{cur: 1}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+	r.Demand = func() (bool, error) { return false, errors.New("query failed") }
+
+	if _, err := r.Reconcile(time.Now()); err == nil {
+		t.Fatal("want error from demand probe failure")
+	}
+	if len(sc.wrote) != 0 {
+		t.Fatalf("writes = %v, want none on probe error", sc.wrote)
+	}
+}

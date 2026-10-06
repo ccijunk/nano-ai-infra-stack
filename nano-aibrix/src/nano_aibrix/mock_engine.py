@@ -1,7 +1,12 @@
 """Mock engine — a C2 v1.2-compliant stub engine, pure stdlib.
 
-Purpose (PLAN T5): the platform line develops against engines that do not
-exist yet. This stub speaks the full C2 surface (endpoints, request
+Purpose (PLAN T5; DAG ruling 2026-10-02: "T5 starts against a mock
+engine"): the platform line's acceptance surface (V10-V13) runs against
+this deterministic C2 double; real engines (nano-vllm per T3,
+mini-sglang per T4) wire in at T6 by launching pods that carry the model
+label — the gateway informer picks them up, zero gateway/autoscaler code
+change. This stub speaks the full C2
+surface (endpoints, request
 validation + defaults, error table, 7 nano_* metrics) so the gateway /
 autoscaler have a real contract-conformant counterpart at LV1-a and as a
 Deployment at LV2 (reuses the gateway image with a different command — no
