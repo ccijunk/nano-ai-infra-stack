@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nano-kvcache"
+version = "0.1.0"
+description = "Process-local two-tier KV cache library (L1 LRU + L2 shared filesystem, C6 format) - platform side of the nano AI infra stack"
+requires-python = ">=3.12"
+dependencies = ["numpy"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

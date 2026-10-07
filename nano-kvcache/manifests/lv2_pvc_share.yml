@@ -1,0 +1,67 @@
+# T5c LV2 — PVC 跨容器共享 = PD 传输介质机制证明（C6 §6 互通判据）。
+# 单 pod 双容器：initContainer（writer）put 块 → 主容器（reader）get 逐元素断言。
+# 两容器无共享内存，唯一通路 = PVC 文件（C6 布局）。测的是交付物（镜像内安装包）。
+# 跑法：
+#   kubectl apply -f nano-kvcache/manifests/lv2_pvc_share.yml && \
+#   kubectl wait --for=condition=complete --timeout=300s job/nano-kvcache-lv2 && \
+#   kubectl logs job/nano-kvcache-lv2 -c reader | tail -3
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nano-kvcache-lv2
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nano-kvcache-lv2
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: { app: nano-kvcache-lv2 }
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: writer
+          image: nano-stack/kvcache:t5c
+          command: [python3, -c]
+          args:
+            - |
+              import numpy as np
+              from nano_kvcache import FileSystemL2, LRUL1, TwoTierCache
+              # [2, L, B, H, D] block shape (model_runner.py:125 view semantics)
+              blocks = [np.full((2, 2, 4, 2, 2), i + 1, dtype=np.float16)
+                        for i in range(3)]
+              cache = TwoTierCache(LRUL1(1 << 20), FileSystemL2("/data"), "nano-model")
+              cache.put([0xA1, 0xA2, 0xA3], blocks)
+              print("writer:", cache.stats()); assert cache.stats()["puts"] == 3
+          volumeMounts: [{ name: data, mountPath: /data }]
+      containers:
+        - name: reader
+          image: nano-stack/kvcache:t5c
+          command: [python3, -c]
+          args:
+            - |
+              import numpy as np
+              from nano_kvcache import FileSystemL2, LRUL1, TwoTierCache
+              l1 = LRUL1(1 << 20)  # empty L1: forces the get down to L2/PVC
+              cache = TwoTierCache(l1, FileSystemL2("/data"), "nano-model")
+              got = cache.get([0xA1, 0xA2, 0xA3, 0xDEAD])
+              for i, h in enumerate([0xA1, 0xA2, 0xA3]):
+                  assert got[i] is not None, f"block {h:#x} missing"
+                  assert np.array_equal(got[i], np.full((2, 2, 4, 2, 2), i + 1, dtype=np.float16)), h
+              assert got[3] is None, "unknown hash must miss"
+              assert cache.stats()["hits_l2"] == 3 and cache.stats()["misses"] == 1
+              print("reader: cross-container C6 roundtrip OK", cache.stats())
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: nano-kvcache-lv2 }
