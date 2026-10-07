@@ -1,0 +1,65 @@
+# t6 — gateway informer 模式（B 案主形态）：--engine-port 8000 拨真 C2 引擎
+#（cmd/gateway/main.go:34 缝，c2-3 预留）；least_queue 证明 per-pod 指标真流动。
+# NodePort 30080 = host 观测入口，不在引擎转发路径上。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nano-gateway
+  namespace: nano-demo
+  labels: { app.kubernetes.io/name: nano-gateway, app.kubernetes.io/part-of: nano-ai-infra-stack }
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nano-gateway
+  template:
+    metadata:
+      labels:
+        app: nano-gateway
+      # 502 需求证人（platform/008②）必须被采集：nano_gateway_no_upstream_total
+      # 缺序列 → demand probe 永远 false → 零副本 floor 失效（run9 实证）
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: nano-gateway
+      containers:
+        - name: gateway
+          image: nano-stack/gateway:t5
+          imagePullPolicy: IfNotPresent
+          args:
+            - --model
+            - nano-model
+            - --namespace
+            - nano-demo
+            - --engine-port
+            - "8000"
+            - --strategy
+            - least_queue
+            - --port
+            - "8000"
+          ports:
+            - containerPort: 8000
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { cpu: "1", memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nano-gateway
+  namespace: nano-demo
+  labels: { app.kubernetes.io/name: nano-gateway, app.kubernetes.io/part-of: nano-ai-infra-stack }
+spec:
+  type: NodePort
+  selector:
+    app: nano-gateway
+  ports:
+    - port: 8000
+      targetPort: 8000
+      nodePort: 30080

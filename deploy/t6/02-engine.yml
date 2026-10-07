@@ -1,0 +1,64 @@
+# t6 — 真引擎：nano-vllm GPU pod（§5 T6 切换声明的兑现；mock 退场）。
+# 注册 = 声明式标签（B 案层 1）：model.aibrix.ai/name 即入 gateway informer 索引，
+# 引擎零平台代码、无引擎 Service（B 案：直拨 podIP:8000）。
+# 权重 = T2b V9 hostPath 产物（C1 导出，serve 侧唯一消费物，train/002）。
+# model 名 = 挂载点 basename（server.py:76）→ 挂在 /data/nano-model 得 "nano-model"。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nano-vllm-engine
+  namespace: nano-demo
+  labels:
+    app.kubernetes.io/name: nano-vllm-engine
+    app.kubernetes.io/part-of: nano-ai-infra-stack
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nano-vllm-engine
+  template:
+    metadata:
+      labels:
+        app: nano-vllm-engine
+        model.aibrix.ai/name: nano-model # the registry label (constants/model.go:25)
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+    spec:
+      initContainers:
+        # C1 布局：vocab.json 在 step000020/ 层、config+weights 在 model/ 子层（train/002），
+        # 而引擎要平铺的 model_dir；且只读卷内不能做文件 bind-mount 的 mknod 挂载点
+        # （runc: read-only file system）→ initContainer 暂存三件套进 emptyDir（生产惯例：weights loader）
+        - name: stage-weights
+          image: nano-stack/engine:vllm
+          imagePullPolicy: IfNotPresent
+          command: ["sh", "-c", "cp /ckpt/model/config.json /ckpt/vocab.json /staging/ && cp /ckpt/model/model.safetensors /staging/"]
+          volumeMounts:
+            - { name: ckpt, mountPath: /ckpt, readOnly: true }
+            - { name: staging, mountPath: /staging }
+      containers:
+        - name: engine
+          image: nano-stack/engine:vllm
+          imagePullPolicy: IfNotPresent
+          command: [python3, -m, nanovllm.server, /data/nano-model, --port, "8000", --enforce-eager]
+          ports:
+            - containerPort: 8000
+          resources:
+            requests: { cpu: 250m, memory: 512Mi, nvidia.com/gpu: 1 } # time-slicing 切片（max=4 的物理来源）
+            limits: { cpu: "2", memory: 2Gi, nvidia.com/gpu: 1 }
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 20
+            periodSeconds: 5
+          volumeMounts:
+            - name: staging
+              mountPath: /data/nano-model
+              readOnly: true
+      volumes:
+        - name: ckpt
+          hostPath:
+            path: /mnt/nano-stack/train/v9/ckpt/step000020
+            type: Directory
+        - name: staging
+          emptyDir: {}

@@ -1,0 +1,43 @@
+# t6 — autoscaler：真引擎 Deployment 伸缩（GPU time-slicing max=4 = 切片数上限）。
+# 加速参数 declared（platform/008①+010）：window 30s（生产 300s）/ interval 5s（生产 15s）。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nano-autoscaler
+  namespace: nano-demo
+  labels: { app.kubernetes.io/name: nano-autoscaler, app.kubernetes.io/part-of: nano-ai-infra-stack }
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nano-autoscaler
+  template:
+    metadata:
+      labels:
+        app: nano-autoscaler
+    spec:
+      serviceAccountName: nano-autoscaler
+      # ndots:1 — FQDN（4 dots）必须先按绝对名解析。节点继承宿主 search 列表里的 `lan`，
+      # ndots:5 时 search 优先 → `.lan` 后缀查询被宿主 TUN DNS 劫持返回 fake-IP（198.18.0.0/15），
+      # autoscaler 拿假 IP 拨号被 reset，reconcile 永远失败（run8 实证）。
+      dnsConfig:
+        options:
+          - { name: ndots, value: "1" }
+      containers:
+        - name: autoscaler
+          image: nano-stack/autoscaler:t5
+          imagePullPolicy: IfNotPresent
+          args:
+            - --target=nano-vllm-engine
+            - --namespace=nano-demo
+            - --model=nano-model
+            - --prometheus-url=http://nano-prometheus.nano-demo.svc.cluster.local:9090
+            - --stabilization-window=30s
+            - --interval=5s
+            - --min=0
+            - --max=4
+            - --target-queue-depth=2
+            - --target-kv-utilization=0.5
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { cpu: "1", memory: 256Mi }

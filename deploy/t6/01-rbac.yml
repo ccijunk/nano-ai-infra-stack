@@ -1,0 +1,103 @@
+# t6 LV2 (T6 E2E) — RBAC, namespace nano-demo 内最小权限（同 t5 形态，ns 随迁）。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nano-gateway
+  namespace: nano-demo
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nano-autoscaler
+  namespace: nano-demo
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nano-prometheus
+  namespace: nano-demo
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nano-pod-watcher
+  namespace: nano-demo
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nano-scaler
+  namespace: nano-demo
+rules:
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nano-prometheus-sd
+  namespace: nano-demo
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nano-gateway-pod-watcher
+  namespace: nano-demo
+subjects:
+  - kind: ServiceAccount
+    name: nano-gateway
+roleRef:
+  kind: Role
+  name: nano-pod-watcher
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nano-autoscaler-watch-and-scale
+  namespace: nano-demo
+subjects:
+  - kind: ServiceAccount
+    name: nano-autoscaler
+roleRef:
+  kind: Role
+  name: nano-scaler
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nano-autoscaler-pod-watcher
+  namespace: nano-demo
+subjects:
+  - kind: ServiceAccount
+    name: nano-autoscaler
+roleRef:
+  kind: Role
+  name: nano-pod-watcher
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nano-prometheus-sd
+  namespace: nano-demo
+subjects:
+  - kind: ServiceAccount
+    name: nano-prometheus
+roleRef:
+  kind: Role
+  name: nano-prometheus-sd
+  apiGroup: rbac.authorization.k8s.io

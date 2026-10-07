@@ -1,0 +1,89 @@
+# t6 — plain Prometheus（§5 降级声明维持；SD 固定 ns nano-demo）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nano-prometheus-config
+  namespace: nano-demo
+  labels: { app.kubernetes.io/name: nano-prometheus, app.kubernetes.io/part-of: nano-ai-infra-stack }
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 5s
+      evaluation_interval: 5s
+    scrape_configs:
+      - job_name: nano-pods
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [nano-demo]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_phase]
+            action: keep
+            regex: Running
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nano-prometheus
+  namespace: nano-demo
+  labels: { app.kubernetes.io/name: nano-prometheus, app.kubernetes.io/part-of: nano-ai-infra-stack }
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nano-prometheus
+  template:
+    metadata:
+      labels:
+        app: nano-prometheus
+    spec:
+      serviceAccountName: nano-prometheus
+      containers:
+        - name: prometheus
+          # 集群现成镜像（kube-prometheus-stack 已拉取；docker.io 不可达，platform/010）
+          image: quay.io/prometheus/prometheus:v3.10.0
+          imagePullPolicy: IfNotPresent
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.retention.time=2h
+          ports:
+            - containerPort: 9090
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: "1", memory: 512Mi }
+      volumes:
+        - name: config
+          configMap:
+            name: nano-prometheus-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nano-prometheus
+  namespace: nano-demo
+  labels: { app.kubernetes.io/name: nano-prometheus, app.kubernetes.io/part-of: nano-ai-infra-stack }
+spec:
+  selector:
+    app: nano-prometheus
+  ports:
+    - port: 9090
+      targetPort: 9090

@@ -1,0 +1,7 @@
+# t6 E2E — namespace nano-demo（PLAN deploy/ 结构第 1 项）。
+# 组件级 LV2（nano-aibrix/manifests）用 default ns；本套 = 全链 demo，ns 隔离互不干扰。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nano-demo
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }

@@ -1,0 +1,35 @@
+# t6 — 压测 Job（PLAN：demos/ 构建的压测镜像，引用即可；按需 apply，不随全链启动——
+# E3/E4 验证由 verify_t6.sh 在引擎就绪后投放，保证压测期 replicas 判定窗口干净）。
+# shared-prefix workload：40% 请求携带共享长前缀（prefix-cache 语义燃料，PLAN T6）。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nano-loadgen
+  namespace: nano-demo
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: { app: nano-loadgen }
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: loadgen
+          image: nano-stack/loadgen:t6
+          imagePullPolicy: IfNotPresent
+          args:
+            # 短名（search path 解析）——FQDN 形态在本环境被 CoreDNS 上游污染确定性返回
+            # fake-IP 198.18.0.37（宿主代理 fake-ip 段，platform/012 §决策）
+            - --url=http://nano-gateway:8000
+            - --model=nano-model
+            - --concurrency=8
+            - --requests=300
+            # 256 = C2 上限：nano 引擎排空太快（16-token 请求 ~0.2s），短请求队列深度
+            # 撑不起 E4 的 scale_up 判定；256-token 解码 ~2s/req 提供持续队列压力
+            - --max-tokens=256
+            - --prefix-ratio=0.4
+            - --timeout=60
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: "1", memory: 256Mi }
