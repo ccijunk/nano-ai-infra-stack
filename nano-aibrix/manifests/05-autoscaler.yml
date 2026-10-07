@@ -27,6 +27,7 @@ spec:
           image: nano-stack/autoscaler:t5
           imagePullPolicy: IfNotPresent
           args:
+            - --algorithm=kpa # dual-track KPA (t5 §2.4, chunk 3); hpa = chunk-2 trunk
             - --target=nano-mock-engine
             - --namespace=default
             - --model=nano-model

@@ -41,6 +41,14 @@ func main() {
 	maxReplicas := flag.Int("max", 10, "MaxReplicas")
 	targetQueue := flag.Float64("target-queue-depth", 2, "target queued requests per pod")
 	targetKV := flag.Float64("target-kv-utilization", 0.5, "target KV pool utilization, 0..1")
+	algorithm := flag.String("algorithm", "hpa", "scaling algorithm: hpa (reactive trunk) | kpa (dual-track, t5 §2.4)")
+	panicThreshold := flag.Float64("panic-threshold", 2.0, "KPA: panic/stable ratio switch (aibrix context.go:115)")
+	maxScaleUpRate := flag.Float64("max-scale-up-rate", 2.0, "KPA: per-tick upscale cap, x current (aibrix context.go:108)")
+	maxScaleDownRate := flag.Float64("max-scale-down-rate", 2.0, "KPA: per-tick downscale cap, / current (aibrix context.go:109)")
+	upTolerance := flag.Float64("up-tolerance", 0.1, "KPA: scale-up tolerance band (aibrix context.go:110)")
+	downTolerance := flag.Float64("down-tolerance", 0.1, "KPA: scale-down tolerance band (aibrix context.go:111)")
+	stableWindow := flag.Duration("stable-window", autoscaler.DefaultStableWindow,
+		"KPA: stable-track averaging window (aibrix client.go:28)")
 	flag.Parse()
 
 	if *printVersion {
@@ -65,7 +73,12 @@ func main() {
 		log.Fatal(err)
 	}
 
-	src, err := autoscaler.NewPromSource(*promURL, *model)
+	var src *autoscaler.PromSource
+	if *algorithm == "kpa" {
+		src, err = autoscaler.NewPromSourceWithStableWindow(*promURL, *model, *stableWindow)
+	} else {
+		src, err = autoscaler.NewPromSource(*promURL, *model)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -87,11 +100,22 @@ func main() {
 	r.Demand = demand     // scale-from-zero floor (platform/008 ②)
 	r.Guard = nil         // hit-ratio veto: queue-only run (platform/008 ③)
 	r.Wake = wake.C()     // informer events trigger reconcile (PLAN L162)
+	switch *algorithm {
+	case "hpa": // chunk-2 reactive trunk: no KPA state (§2.4 rule 5)
+	case "kpa":
+		r.KPA, err = autoscaler.NewKPAConfig(*panicThreshold, *maxScaleUpRate,
+			*maxScaleDownRate, *upTolerance, *downTolerance)
+		if err != nil {
+			log.Fatal(err)
+		}
+	default:
+		log.Fatalf("--algorithm must be hpa|kpa, got %q", *algorithm)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	log.Printf("nano-aibrix autoscaler %s: target=%s/%s model=%s prometheus=%s window=%v interval=%v policy=[%d..%d] queue=%v kv=%v",
-		version, *namespace, *target, *model, *promURL, *stabilization, *interval, *minReplicas, *maxReplicas, *targetQueue, *targetKV)
+	log.Printf("nano-aibrix autoscaler %s: algorithm=%s target=%s/%s model=%s prometheus=%s window=%v interval=%v policy=[%d..%d] queue=%v kv=%v",
+		version, *algorithm, *namespace, *target, *model, *promURL, *stabilization, *interval, *minReplicas, *maxReplicas, *targetQueue, *targetKV)
 	r.Run(ctx, *interval, log.Printf)
 }
 

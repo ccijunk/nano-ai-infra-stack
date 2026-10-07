@@ -105,6 +105,18 @@ type Reconciler struct {
 	// Wake optionally carries informer event triggers (PodWake.C(), k8s.go);
 	// nil = ticker only (tests, plain HPA mode).
 	Wake <-chan struct{}
+
+	// KPA enables the dual-track decision core (§2.4, chunk 3); nil = legacy
+	// single-track hpa semantics (chunk-2 trunk, default --algorithm hpa).
+	KPA *KPAConfig
+
+	// KPA state, carried across ticks: panic mode + the per-episode high-water
+	// mark that forbids downscale while panicking. Reset at BOTH edges —
+	// aibrix never resets maxPanicPods (kpa.go:178-185, monotonic), so a
+	// carried mark would let an episode-entry tick write past the rate clamp
+	// (LV2-observed 1→10 jump); nano resets to keep §2.4 rule 3's invariant.
+	panicMode   bool
+	maxPanicPds int32
 }
 
 // NewReconciler wires the core with a fresh stabilization window.
@@ -120,6 +132,7 @@ type Outcome struct {
 	Applied   int32  // written value when Wrote, else Current
 	Wrote     bool
 	Reason    string // scale_up | scale_down_window | hold | downscale_veto
+	Mode      string // "stable" | "panic" (KPA only; empty in hpa mode)
 }
 
 // Reconcile runs one decision round at now.
@@ -132,21 +145,31 @@ func (r *Reconciler) Reconcile(now time.Time) (Outcome, error) {
 	if err != nil {
 		return Outcome{}, fmt.Errorf("metrics snapshot: %w", err)
 	}
-	rec, err := DesiredReplicas(int(cur), snap, r.Policy)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("desired replicas: %w", err)
+	var recommend int32
+	mode := ""
+	if r.KPA != nil {
+		var err error
+		recommend, mode, err = r.kpaDesired(cur, snap)
+		if err != nil {
+			return Outcome{}, fmt.Errorf("kpa desired: %w", err)
+		}
+	} else {
+		rec, err := DesiredReplicas(int(cur), snap, r.Policy)
+		if err != nil {
+			return Outcome{}, fmt.Errorf("desired replicas: %w", err)
+		}
+		recommend = int32(rec)
 	}
 	if r.Demand != nil {
 		demand, err := r.Demand()
 		if err != nil {
 			return Outcome{}, fmt.Errorf("demand probe: %w", err)
 		}
-		if demand && rec < 1 {
-			rec = 1 // ②: demand witnessed, metrics silent → never to-zero
+		if demand && recommend < 1 {
+			recommend = 1 // ②: demand witnessed, metrics silent → never to-zero
 		}
 	}
-	recommend := int32(rec)
-	out := Outcome{Current: cur, Recommend: recommend, Applied: cur}
+	out := Outcome{Current: cur, Recommend: recommend, Applied: cur, Mode: mode}
 
 	if recommend > cur {
 		// ①: the write itself bypasses the window — admission risk is the
@@ -176,6 +199,61 @@ func (r *Reconciler) Reconcile(now time.Time) (Outcome, error) {
 	}
 	out.Applied, out.Wrote, out.Reason = max, true, "scale_down_window"
 	return out, nil
+}
+
+// kpaDesired is the dual-track decision (§2.4 rules 1-3): tolerance-banded
+// recommendations on both tracks, per-tick rate clamps, panic entry by
+// dominant-signal ratio, and the panic high-water mark (kpa.go:168-185).
+func (r *Reconciler) kpaDesired(cur int32, snap MetricsSnapshot) (int32, string, error) {
+	stable, err := r.trackMax(cur, snap.QueueDepthStable, snap.KVUtilizationStable)
+	if err != nil {
+		return 0, "", err
+	}
+	panicked, err := r.trackMax(cur, snap.QueueDepth, snap.KVUtilization)
+	if err != nil {
+		return 0, "", err
+	}
+	stable = r.KPA.clampRates(stable, cur)
+	panicked = r.KPA.clampRates(panicked, cur)
+
+	if enter := r.KPA.enterPanic(snap.QueueDepth, snap.QueueDepthStable,
+		snap.KVUtilization, snap.KVUtilizationStable); enter && !r.panicMode {
+		r.panicMode = true
+		r.maxPanicPds = cur // per-episode mark: starts at the entry scale (§2.4 rule 2)
+	} else if !enter && r.panicMode {
+		r.panicMode = false
+		r.maxPanicPds = cur // falling edge resets the mark (declared, §2.4 rule 2)
+	}
+
+	desired, mode := stable, "stable"
+	if r.panicMode {
+		mode = "panic"
+		desired = max(stable, panicked) // kpa.go:170-175 — provision for the larger
+		if desired < r.maxPanicPds {
+			desired = r.maxPanicPds // no downscale while panicking (kpa.go:177)
+		} else if desired > r.maxPanicPds {
+			r.maxPanicPds = desired // raise the high-water mark (kpa.go:178-181)
+		}
+	}
+	return clampPolicy(desired, r.Policy), mode, nil
+}
+
+// trackMax folds both signals of one track — max-of-signals bias (hpa.go:48-53)
+// under the tolerance band (kpa.go:121-138).
+func (r *Reconciler) trackMax(current int32, q, kv float64) (int32, error) {
+	byQ, err := r.KPA.trackRec(q, r.Policy.TargetQueueDepth, current)
+	if err != nil {
+		return 0, err
+	}
+	byKV, err := r.KPA.trackRec(kv, r.Policy.TargetKVUtilization, current)
+	if err != nil {
+		return 0, err
+	}
+	return max(byQ, byKV), nil
+}
+
+func clampPolicy(v int32, p ScalingPolicy) int32 {
+	return max(p.MinReplicas, min(p.MaxReplicas, v))
 }
 
 // Run drives one reconcile per tick, plus one per informer event when Wake is

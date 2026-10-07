@@ -125,11 +125,43 @@ func DesiredReplicas(current int32, m MetricsSnapshot, p ScalingPolicy) int32
 - **daemon 形态**：独立进程 + 独立镜像（C4 v1.3）；client-go informer 模式 + workqueue/reconcile 循环——PLAN L162「kube controller 的 list-watch client 模式第一次落地」在 Go 里原味实现。
 - **指标源**：kube-prometheus-stack 查询（client_golang/api）。
 - **写回边界**：对齐 [workload_scale.go:212](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/controller/podautoscaler/workload_scale.go#L212) `SetDesiredReplicas`（决策→写回分界）——client-go scale client 写 engine Deployment 的 Scale subresource。
-- KPA 双轨列 stretch（§1 mapping 行已声明失效边界）。
+- KPA 双轨：stretch → chunk 3 实现（§2.4）。
 - **分期 3 三项裁决（platform/008，用户批 "according to your recommendation"）**：
   - **① stabilization window**：autoscaler flag `--stabilization-window`；机制 = K8s HPA 下行取窗口内推荐值最大、上行即时（锚 K8s HPA 行为，通用知识）；生产默认 **300s**（K8s 默认值）；V12 测试 override 30s（declared 测试加速，K8s e2e 同款）。
   - **② scale-from-zero**：见 §2.2——gateway `nano_gateway_no_upstream_total` 信号源。
   - **③ hit ratio 缩容门：接口预留 + 降级运行**——chunk 2 缩容 = queue-only + 窗口（结构盲，declared）；`DesiredReplicas` 缩容路径预留 hit-ratio 输入挂点，T3 真 engine 暴露 `PrefixCacheStats` 兼容指标后启用；不阻塞于 T3（平台线不被引擎线卡死）。
+
+**§2.4 KPA 双轨（chunk 3，stretch 兑现；三态标注）**
+
+what/why：reactive trunk（hpa.go 单公式）对突发只有一条反应速度；KPA 双轨 = 长窗（稳定轨）+ 短窗（panic 轨）两条平行「信号→推荐」通路 + 模式开关——平时稳定轨平滑决策，突发时短轨接管、只扩不缩（突发期间不回头）。锚点：[kpa.go:30](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/controller/podautoscaler/algorithm/kpa.go#L30)、模式判据 kpa.go:91-96、双推荐 kpa.go:125-142、panic 高水位 kpa.go:168-185、速率护栏 kpa.go:117-118。
+
+默认参数（aibrix 锚定）：`MaxScaleUpRate=2 / MaxScaleDownRate=2`（[context.go:108-109](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/controller/podautoscaler/context/context.go#L108-L109)）、`tolerance=0.1`（context.go:110-111）、`PanicThreshold=2.0`（context.go:115）、`StableWindow=180s / PanicWindow=60s`（[client.go:28-29](file:///home/laeq/code/harness/training-ai-infra/repos/aibrix/pkg/controller/podautoscaler/metrics/client.go#L28-L29)）。
+
+接口签名：
+
+```
+type KPAConfig struct {  // 零值 = 关闭（legacy 单轨），显式构造才启用
+    PanicThreshold     float64         // 2.0
+    MaxScaleUpRate     float64         // 2.0：单 tick 上行 ≤ max(1, ceil(rate×cur))
+    MaxScaleDownRate   float64         // 2.0：单 tick 下行 ≤ floor(cur/rate)
+    UpTolerance        float64         // 0.1：目标 ±10% 带内不动作（kpa.go:121-138）
+    DownTolerance      float64         // 0.1
+}
+// MetricsSnapshot 增稳定轨字段：QueueDepthStable / KVUtilizationStable
+// （panic 轨 = 现有 instant max 查询；稳定轨 = avg_over_time((max(...))[w:])）
+// Reconciler 增：KPA *KPAConfig + panicMode/maxPanicPods 状态（跨 tick 持有）
+// Outcome 增 Mode string（"stable"/"panic"）
+```
+
+决策规则（Reconciler 内，kpa.go:168-185 的 nano 形态）：
+
+1. panic 进入：`stable > 0 && panicTrack/stableTrack > PanicThreshold`（对任一信号取 max 比值）。**declared deviation**：aibrix 的 `stable<=0 → panic`（kpa.go:92-94）不采纳——panic 期禁缩容会把副本钉死在 high-water mark（kpa.go:177-185），与 platform/008 ① 及 V12 to-zero 冲突；冷启动场景由 ② demand floor + HPAReplicas(0→1) 覆盖（V12c 实证）。
+2. panic 期：desired = max(dspc, dppc)（kpa.go:170-175 边角：稳定推荐更大按大者），且 `desired ≥ maxPanicPods`（高水位，只扩不缩）；**高水位按 panic episode 生命周期**——进入（rising edge）与退出（falling edge）都复位为当前副本（declared deviation：aibrix 的 maxPanicPods 单调不复位，kpa.go:178-185，跨 episode 携带会让下一 episode 的入口 tick 绕过规则 3 的速率护栏——LV2 实证第二次突发 1→10 单跳；nano 以规则 3 不变量优先）。
+3. 速率护栏两向 clamp（kpa.go:117-118）：上行 `max(1, ceil(rate×cur))`，下行 `floor(cur/rate)`——chunk 2 的 1→10 一步登顶被 2 倍率逐 tick 化。
+4. 与 platform/008 ①③ 组合：panic 高水位先行否决下行；非 panic 期下行仍走 Stabilizer 窗口 + Guard（chunk 2 语义原样保留）；上行写前喂窗口（K8s HPA feed 语义不变）。
+5. 算法选择：`--algorithm hpa|kpa`（默认 hpa = chunk 2 验收面不动；kpa 显式启用——对齐 aibrix ScalingStrategy 选择形态）。
+
+验证标准：LV1 容器内 Go 测试——panic 进入/退出、高水位禁缩、双轨取 max 边角、速率 clamp、tolerance 带内 hold、**真空闲（双零）不进 panic**（deviation 回归）；chunk 2 全部既有测试不回归。LV2：manifest 切 `--algorithm kpa` 重跑 V10–V13 全绿（V12b to-zero 与 V12c from-zero 在 KPA 下复验）。
 
 **指标选型（分期 3 DESIGN 输入；2026-10-05 裁决，platform/007；三态标注）**
 

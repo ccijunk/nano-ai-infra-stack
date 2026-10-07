@@ -27,6 +27,12 @@ type ScalingPolicy struct {
 type MetricsSnapshot struct {
 	QueueDepth    float64
 	KVUtilization float64
+
+	// Stable-track (long-window average) values for the same signals — the
+	// KPA dual-track smooth rail (§2.4, chunk 3). The panic track is the
+	// instant fields above. Zero in hpa mode (PromSource fills both).
+	QueueDepthStable    float64
+	KVUtilizationStable float64
 }
 
 // HPAReplicas computes ceil(current * metric / target), the standard HPA

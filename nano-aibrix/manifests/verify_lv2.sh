@@ -103,8 +103,13 @@ else
 fi
 
 # ---------- V12b: quiet → stabilization window → scale to zero -------------
+# Budget 420s (KPA): stable track 180s avg drain (client.go:28 production
+# default) + demand window 2m (platform/008 ②) + 30s stabilization window +
+# rate-clamped steps (--max-scale-down-rate 2, chunk 3). The 300s budget was
+# sized for the hpa trunk — the KPA run lost the race by seconds
+# (to-0 write landed as the poll expired).
 stop_load
-if poll_replicas "replicas -> 0 (window 30s + demand window)" 300 0; then
+if poll_replicas "replicas -> 0 (stable drain + demand window + window 30s)" 420 0; then
   pass V12 "idle scale-to-zero (platform/008 ① window semantics)"
 else
   fail V12 "did not scale to zero (replicas=$(replicas))"

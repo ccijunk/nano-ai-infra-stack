@@ -43,9 +43,13 @@ func TestPromSourceSnapshot(t *testing.T) {
 	if snap.QueueDepth != 3.5 {
 		t.Fatalf("queue = %v, want 3.5", snap.QueueDepth)
 	}
-	if len(*queries) != 2 ||
+	// four queries: instant ×2 (panic track) + avg_over_time subquery ×2
+	// (stable track, default window 180s → "3m").
+	if len(*queries) != 4 ||
 		(*queries)[0] != `max(nano_queue_depth{model="nano-model"})` ||
-		(*queries)[1] != `max(nano_kv_cache_utilization{model="nano-model"})` {
+		(*queries)[1] != `max(nano_kv_cache_utilization{model="nano-model"})` ||
+		(*queries)[2] != `avg_over_time((max(nano_queue_depth{model="nano-model"})[3m:]))` ||
+		(*queries)[3] != `avg_over_time((max(nano_kv_cache_utilization{model="nano-model"})[3m:]))` {
 		t.Fatalf("queries = %v", *queries)
 	}
 }

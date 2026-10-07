@@ -18,23 +18,36 @@ import (
 	"github.com/prometheus/common/model"
 )
 
-// PromSource implements MetricsSource with two vector queries.
+// PromSource implements MetricsSource with vector queries: two instant (the
+// panic track — the shortest observable window at 5s scrape) + two
+// avg_over_time subqueries (the stable track, §2.4).
 type PromSource struct {
-	api   promv1.API
-	model string
+	api          promv1.API
+	model        string
+	stableWindow time.Duration
 }
+
+// DefaultStableWindow — aibrix metrics.DefaultStableWindowDuration
+// (pkg/controller/podautoscaler/metrics/client.go:28).
+const DefaultStableWindow = 180 * time.Second
 
 // NewPromSource points the source at a Prometheus server for one model's
 // series (engine metrics carry model="<name>", mock_engine.py L241).
 func NewPromSource(url, model string) (*PromSource, error) {
+	return NewPromSourceWithStableWindow(url, model, DefaultStableWindow)
+}
+
+// NewPromSourceWithStableWindow pins the stable-track averaging range
+// (--stable-window; meaningful only with --algorithm kpa).
+func NewPromSourceWithStableWindow(url, model string, stable time.Duration) (*PromSource, error) {
 	client, err := promapi.NewClient(promapi.Config{Address: url})
 	if err != nil {
 		return nil, fmt.Errorf("prometheus client: %w", err)
 	}
-	return &PromSource{api: promv1.NewAPI(client), model: model}, nil
+	return &PromSource{api: promv1.NewAPI(client), model: model, stableWindow: stable}, nil
 }
 
-// Snapshot runs both queries; an empty vector reads as 0 — the no-pods /
+// Snapshot runs the four queries; an empty vector reads as 0 — the no-pods /
 // no-series regime, which is exactly what the demand floor (②) and the
 // to-zero path (V12) are defined against.
 func (s *PromSource) Snapshot() (MetricsSnapshot, error) {
@@ -49,7 +62,22 @@ func (s *PromSource) Snapshot() (MetricsSnapshot, error) {
 	if err != nil {
 		return MetricsSnapshot{}, err
 	}
-	return MetricsSnapshot{QueueDepth: q, KVUtilization: kv}, nil
+	// Stable track: average of the per-instant max series over the window —
+	// subquery "(expr)[range:]" (§2.4; aibrix averages the same signal,
+	// client.go:28-29 window semantics).
+	win := model.Duration(s.stableWindow)
+	qs, err := s.query(fmt.Sprintf("avg_over_time((max(nano_queue_depth%s)[%s:]))", sel, win))
+	if err != nil {
+		return MetricsSnapshot{}, err
+	}
+	kvs, err := s.query(fmt.Sprintf("avg_over_time((max(nano_kv_cache_utilization%s)[%s:]))", sel, win))
+	if err != nil {
+		return MetricsSnapshot{}, err
+	}
+	return MetricsSnapshot{
+		QueueDepth: q, KVUtilization: kv,
+		QueueDepthStable: qs, KVUtilizationStable: kvs,
+	}, nil
 }
 
 func (s *PromSource) query(q string) (float64, error) {
