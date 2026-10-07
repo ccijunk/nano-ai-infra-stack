@@ -1,0 +1,100 @@
+# t5 LV2 (V10-V13) — RBAC, namespace-scoped least privilege.
+# Deviation from kube-prometheus-stack (which uses ClusterRoles for SD):
+# C7 §2 three questions — same mechanism (k8s SD via the API), same semantics
+# (pod list/watch), narrower blast radius; the SD config pins namespace
+# "default" so a Role suffices. Declared (impl-record/platform/010).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nano-gateway
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nano-autoscaler
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nano-prometheus
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+---
+# gateway informer provider + autoscaler PodWake: engine pod list-watch only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nano-pod-watcher
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+# autoscaler decision→write edge: the Scale subresource (workload_scale.go:212).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nano-scaler
+rules:
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    verbs: [get, update]
+---
+# Prometheus kubernetes_sd (pod role, namespace default).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nano-prometheus-sd
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nano-gateway-pod-watcher
+subjects:
+  - kind: ServiceAccount
+    name: nano-gateway
+roleRef:
+  kind: Role
+  name: nano-pod-watcher
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nano-autoscaler-watch-and-scale
+subjects:
+  - kind: ServiceAccount
+    name: nano-autoscaler
+roleRef:
+  kind: Role
+  name: nano-scaler
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nano-autoscaler-pod-watcher
+subjects:
+  - kind: ServiceAccount
+    name: nano-autoscaler
+roleRef:
+  kind: Role
+  name: nano-pod-watcher
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nano-prometheus-sd
+subjects:
+  - kind: ServiceAccount
+    name: nano-prometheus
+roleRef:
+  kind: Role
+  name: nano-prometheus-sd
+  apiGroup: rbac.authorization.k8s.io

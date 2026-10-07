@@ -1,0 +1,41 @@
+# t5 LV2 — mock engine, the C2 stand-in for real engines until T6 (§5): real
+# engines wire in by carrying the same label + speaking C2, zero gateway/
+# autoscaler change (B ruling ⑦, platform/009).
+# Registration = declarative label (layer 1): model.aibrix.ai/name on the pod.
+# No engine Service: B ruling ④ — forwarding dials podIP:port directly
+# (informer provider); the Service is an optional stable name, T6 decides.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nano-mock-engine
+  labels:
+    app.kubernetes.io/name: nano-mock-engine
+    app.kubernetes.io/part-of: nano-ai-infra-stack
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nano-mock-engine
+  template:
+    metadata:
+      labels:
+        app: nano-mock-engine
+        model.aibrix.ai/name: nano-model # the registry label (constants/model.go:25)
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8001"
+        prometheus.io/path: /metrics
+    spec:
+      containers:
+        - name: mock-engine
+          image: nano-stack/mock-engine:t5
+          imagePullPolicy: IfNotPresent
+          # The mock image has CMD only (no ENTRYPOINT) — K8s args would
+          # REPLACE CMD, so the full command is spelled out here.
+          command: [python3, -m, nano_aibrix.mock_engine]
+          args: [--port, "8001", --model, nano-model, --base-latency, "0.5"]
+          ports:
+            - containerPort: 8001
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: "1", memory: 256Mi }

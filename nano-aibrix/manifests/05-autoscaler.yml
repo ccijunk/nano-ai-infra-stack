@@ -1,0 +1,42 @@
+# t5 LV2 — the autoscaler as its own daemon process and its own image
+# (C7 §4/§5 hard constraint: never a gateway command-swap).
+# Test acceleration overrides (platform/008 ① + platform/010, V12):
+#   --stabilization-window 30s (production default 300s = K8s HPA default)
+#   --interval 5s              (production default 15s = K8s HPA sync period)
+# Both keep HPA semantics; the window still gates every downscale.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nano-autoscaler
+  labels:
+    app.kubernetes.io/name: nano-autoscaler
+    app.kubernetes.io/part-of: nano-ai-infra-stack
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nano-autoscaler
+  template:
+    metadata:
+      labels:
+        app: nano-autoscaler
+    spec:
+      serviceAccountName: nano-autoscaler
+      containers:
+        - name: autoscaler
+          image: nano-stack/autoscaler:t5
+          imagePullPolicy: IfNotPresent
+          args:
+            - --target=nano-mock-engine
+            - --namespace=default
+            - --model=nano-model
+            - --prometheus-url=http://nano-prometheus.default.svc.cluster.local:9090
+            - --stabilization-window=30s
+            - --interval=5s
+            - --min=0
+            - --max=10
+            - --target-queue-depth=2
+            - --target-kv-utilization=0.5
+          resources:
+            requests: { cpu: 25m, memory: 64Mi }
+            limits: { cpu: "1", memory: 256Mi }
