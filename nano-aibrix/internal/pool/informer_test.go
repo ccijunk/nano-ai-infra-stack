@@ -30,6 +30,16 @@ func labeledPod(name, model, ip string, phase corev1.PodPhase) *corev1.Pod {
 	}
 }
 
+// readyPod marks the readiness condition True — since issue #1 the routing
+// gate requires it on top of Running+IP (Running ≠ Ready).
+func readyPod(name, model, ip string, phase corev1.PodPhase) *corev1.Pod {
+	pod := labeledPod(name, model, ip, phase)
+	pod.Status.Conditions = []corev1.PodCondition{
+		{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+	}
+	return pod
+}
+
 func newTestInformer(t *testing.T, model string, objs ...runtime.Object) *Informer {
 	t.Helper()
 	cs := fake.NewSimpleClientset(objs...)
@@ -52,10 +62,10 @@ func pollUntil(t *testing.T, cond func() bool) {
 	}
 }
 
-// watch cache holds exactly the labeled+Running pods; addr = podIP:port.
+// watch cache holds exactly the labeled+Running+Ready pods; addr = podIP:port.
 func TestInformerPods(t *testing.T) {
 	prov := newTestInformer(t, "nano-model",
-		labeledPod("engine-a", "nano-model", "10.0.0.1", corev1.PodRunning),
+		readyPod("engine-a", "nano-model", "10.0.0.1", corev1.PodRunning),
 		labeledPod("engine-b", "nano-model", "", corev1.PodPending),   // no IP yet
 		labeledPod("other", "other-model", "10.0.0.3", corev1.PodRunning), // wrong label
 	)
@@ -70,7 +80,7 @@ func TestInformerPods(t *testing.T) {
 
 // kubectl delete pod → watch removes it from the view (V11 mini).
 func TestInformerDeleteConverges(t *testing.T) {
-	cs := fake.NewSimpleClientset(labeledPod("engine-a", "nano-model", "10.0.0.1", corev1.PodRunning))
+	cs := fake.NewSimpleClientset(readyPod("engine-a", "nano-model", "10.0.0.1", corev1.PodRunning))
 	prov, err := NewInformerFor(context.Background(), cs, InformerOptions{Model: "nano-model"})
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +89,26 @@ func TestInformerDeleteConverges(t *testing.T) {
 		t.Fatal(err)
 	}
 	pollUntil(t, func() bool { return len(prov.Pods()) == 0 })
+}
+
+// issue #1: Running ≠ Ready, and a Terminating pod is draining — neither may
+// enter the route table (aibrix FilterReadyPod / IsPodTerminating semantics).
+// The not-ready pod here is Running with an IP — exactly the shape the old
+// filter (Phase+IP only) wrongly exposed.
+func TestInformerExcludesNotReadyAndTerminating(t *testing.T) {
+	terminating := readyPod("engine-t", "nano-model", "10.0.0.4", corev1.PodRunning)
+	now := metav1.NewTime(time.Now())
+	terminating.DeletionTimestamp = &now
+
+	prov := newTestInformer(t, "nano-model",
+		readyPod("engine-ok", "nano-model", "10.0.0.1", corev1.PodRunning),
+		labeledPod("engine-boot", "nano-model", "10.0.0.2", corev1.PodRunning), // probe not passed yet
+		terminating, // graceful drain: SIGTERM received, probe already failing
+	)
+	pods := prov.Pods()
+	if len(pods) != 1 || pods[0].Name != "engine-ok" {
+		t.Fatalf("pods = %+v, want [engine-ok] only", pods)
+	}
 }
 
 // ---- scrape + per-pod backoff ownership (Store parity) -------------------
