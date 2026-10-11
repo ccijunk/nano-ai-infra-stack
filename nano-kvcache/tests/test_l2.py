@@ -50,3 +50,42 @@ def test_format_rejects_unsupported_dtype():
 
     with pytest.raises(FormatError):
         encode(np.ones(2, dtype=np.int64))
+
+
+def test_decode_returns_writable_copy():
+    # issue #4 follow-up: np.frombuffer handed out a read-only view; callers
+    # writing in place (engine seam mutates block buffers) would crash.
+    raw = encode(np.ones((2, 2), dtype=np.float32))
+    arr = decode(raw)
+    assert arr.flags.writeable
+    arr[0, 0] = 5.0  # must not raise
+    assert arr[0, 0] == 5.0
+
+
+def test_v5_concurrent_publishers_never_publish_garbage(tmp_path):
+    """issue #4 negative carrier: two OS processes racing the same hashes on
+    the shared dir publish only ever-valid blocks (unique tmp names) and leave
+    no .tmp residue."""
+    import multiprocessing as mp
+
+    def worker(root, fill):
+        l2 = FileSystemL2(root)
+        for _ in range(30):
+            for i in range(20):
+                l2.put("m", 0xC0DE0000 + i, np.full((2, 3), fill + i, dtype=np.float32))
+
+    procs = [mp.Process(target=worker, args=(tmp_path, 100 * (p + 1))) for p in range(2)]
+    for p in procs:
+        p.start()
+    for p in procs:
+        p.join(timeout=60)
+        assert p.exitcode == 0, "worker crashed"
+
+    l2 = FileSystemL2(tmp_path)
+    for i in range(20):
+        back = l2.get("m", 0xC0DE0000 + i)
+        assert back is not None, f"hash {i} published unreadable"
+        # last-writer-wins per hash: every byte from ONE complete writer,
+        # never interleaved garbage
+        assert np.all((back == 100 + i) | (back == 200 + i)), i
+    assert list(tmp_path.rglob("*.tmp")) == []
