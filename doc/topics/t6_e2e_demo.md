@@ -1,8 +1,8 @@
 # t6_e2e_demo — 声明式编排全链路（DESIGN v1.1）
 
-> v1.1（2026-10-07）：E1 改 demand-wake 形态、E5 预算 420s——autoscaler 修复 DNS 后 min=0 终态语义暴露（见 §4 与 platform/012）。
+> v1.1（2026-10-07）：E1 改 demand-wake 形态、E5 预算 420s——autoscaler 修复 DNS 后 min=0 终态语义暴露（见 §4 与 platform/013）。
 
-线：platform ｜ 上游：PLAN §T6、B 案裁决（platform/009）、§5 T6 切换声明、T5c（platform/011）
+线：platform ｜ 上游：PLAN §T6、B 案裁决（platform/009）、§5 T6 切换声明、T5c（platform/012）
 
 ## 1. What / Why
 

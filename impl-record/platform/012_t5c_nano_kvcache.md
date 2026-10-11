@@ -1,4 +1,6 @@
-# 011 · T5c nano-kvcache —— C6 冻结 + 两层 KV 库三关全绿
+# 012 · T5c nano-kvcache —— C6 冻结 + 两层 KV 库三关全绿
+
+> 编号注：原 011_t5c（与 011_kpa 冲突，按提交序 renumber 012，见 014 记录 §前置）。
 
 日期：2026-10-07 ｜ 线：platform ｜ 前序：010（LV2 验收）
 

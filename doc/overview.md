@@ -1,7 +1,7 @@
 # nano-ai-infra-stack · 端到端总览（T6 as-built）
 
 > PLAN T6 交付物：完整数据流图 + 每层边界说明 + 可复现声明式部署。
-> 状态基线：T6（platform/012）；范围声明见 [doc/topics/t6_e2e_demo.md](topics/t6_e2e_demo.md) §2。
+> 状态基线：T6（platform/013）；范围声明见 [doc/topics/t6_e2e_demo.md](topics/t6_e2e_demo.md) §2。
 
 ## 1. 数据流图
 
@@ -83,6 +83,6 @@ minikube -p nano-stack image load <每个镜像>
 bash deploy/t6/verify_t6.sh   # VERIFY_JSON 全 pass + exit 0
 ```
 
-环境注意（platform/012 实证）：宿主代理 TUN 的 fake-IP DNS 会污染 `*.svc.cluster.local` 的
+环境注意（platform/013 实证）：宿主代理 TUN 的 fake-IP DNS 会污染 `*.svc.cluster.local` 的
 search-path 解析——平台 pod 用 `dnsConfig ndots:1`（autoscaler）或短名（loadgen）规避；
 GPU time-slicing 4 切片 = autoscaler `--max=4` 的物理来源。

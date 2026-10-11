@@ -20,7 +20,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             # 短名（search path 解析）——FQDN 形态在本环境被 CoreDNS 上游污染确定性返回
-            # fake-IP 198.18.0.37（宿主代理 fake-ip 段，platform/012 §决策）
+            # fake-IP 198.18.0.37（宿主代理 fake-ip 段，platform/013 §决策）
             - --url=http://nano-gateway:8000
             - --model=nano-model
             - --concurrency=8
