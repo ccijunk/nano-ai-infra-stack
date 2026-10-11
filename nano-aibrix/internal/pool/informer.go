@@ -147,10 +147,14 @@ func NewInformerFor(ctx context.Context, cs kubernetes.Interface, o InformerOpti
 // Ready reports watch-cache readiness (Provider contract).
 func (p *Informer) Ready() bool { return p.informer.HasSynced() }
 
-// Pods snapshots the watch cache into PodViews. Pods without an IP or not yet
-// Running are skipped (nothing to dial — aibrix TargetAddress needs PodIP).
-// Unreachable pods still appear with their last good metrics (static-provider
-// parity: a dead scrape is no reason to drop a pod from routing).
+// Pods snapshots the watch cache into PodViews. Only routable pods appear:
+// Running + IP present + readiness passing + not terminating (issue #1 —
+// B-plan dials podIP directly, bypassing the Service endpoints filter, so the
+// routability checks move here; aibrix anchor FilterReadyPod,
+// pkg/utils/pod.go:201-203). Unreachable-but-listed pods still appear with
+// their last good metrics (a dead scrape is no reason to drop a pod from
+// routing); the strategy layer treats a missing gauge as unknown state, not
+// as the healthy zero.
 func (p *Informer) Pods() []strategy.PodView {
 	pods := make([]strategy.PodView, 0)
 	for _, obj := range p.informer.GetStore().List() {
@@ -183,7 +187,30 @@ func podAddr(pod *corev1.Pod, port int) (string, bool) {
 	if pod.Status.Phase != corev1.PodRunning || pod.Status.PodIP == "" {
 		return "", false
 	}
+	// Issue #1: Running ≠ Ready. A pod whose readiness probe has not passed
+	// (boot, CrashLoopBackOff, failing health) must not receive traffic, and a
+	// Terminating pod (DeletionTimestamp set) is draining — upstream aibrix
+	// excludes both at the routing boundary (FilterReadyPod, pkg/utils/pod.go:
+	// 201-203; IsPodTerminating :76-79). The readiness gate also doubles as the
+	// graceful-scale-down switch: SIGTERM → probe fails → pod leaves the route
+	// table before the process exits.
+	if !isPodReady(pod) || pod.DeletionTimestamp != nil {
+		return "", false
+	}
 	return fmt.Sprintf("%s:%d", pod.Status.PodIP, port), true
+}
+
+// isPodReady mirrors k8s.io/kubernetes podutil.IsPodReady (readiness condition
+// == True) — the same replication upstream aibrix does in pkg/utils/pod.go,
+// kept local to avoid depending on k8s.io/kubernetes internals.
+func isPodReady(pod *corev1.Pod) bool {
+	for i := range pod.Status.Conditions {
+		c := &pod.Status.Conditions[i]
+		if c.Type == corev1.PodReady {
+			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }
 
 func podName(obj any) (string, bool) {

@@ -1,11 +1,21 @@
 package strategy
 
+import "math"
+
 // LeastQueue — picks the pod with the smallest nano_queue_depth (least loaded
 // baseline; the production reference routes on nano_queue_depth too).
 //
-// Missing metric counts as 0 (an unreachable scrape is no reason to skip the
-// pod — Python-parity). Ties break to the lexicographically smaller Addr, so
-// the choice is deterministic across snapshots.
+// Missing metric = UNKNOWN state, never a healthy zero. nano_queue_depth is a
+// gauge: an idle engine still exports it (0), so an absent key can only mean
+// the scrape failed or has not run yet — such a pod must not outrank any pod
+// with a known load, and we penalize it with +Inf. Ties (including several
+// penalized pods) break to the lexicographically smaller Addr, so the choice
+// stays deterministic across snapshots.
+//
+// History: this used to be "missing metric counts as 0" for Python-parity —
+// a dead pod then read as the global minimum and every request tried it first
+// (issue #1; upstream aibrix keeps the same distinction via the scored[] flag
+// in scoreAndRank, pkg/plugins/gateway/algorithms/router.go:392,573,622).
 type LeastQueue struct{}
 
 func init() {
@@ -32,5 +42,8 @@ func (*LeastQueue) Route(_ RouteRequest, pods []PodView) (PodView, error) {
 }
 
 func queueDepth(p PodView) float64 {
-	return p.Metrics[QueueDepthMetric] // absent key reads as 0
+	if d, ok := p.Metrics[QueueDepthMetric]; ok {
+		return d
+	}
+	return math.Inf(1) // absent gauge = scrape failed/pending: unknown, rank last
 }

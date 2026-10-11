@@ -76,10 +76,18 @@ func TestV2LeastQueue(t *testing.T) {
 		t.Fatalf("tie must break to a:1, got %q", pod.Addr)
 	}
 
-	// missing metric counts as 0
+	// missing metric = unknown state → +Inf penalty, never the healthy zero
+	// (issue #1: a dead pod's scrape failure must not read as the global minimum)
 	miss := []PodView{{Addr: "x:1"}, {Addr: "y:1", Metrics: map[string]float64{QueueDepthMetric: 1}}}
-	if pod, _ = s.Route(req(http.Header{}), miss); pod.Addr != "x:1" {
-		t.Fatalf("missing metric must count as 0, got %q", pod.Addr)
+	if pod, _ = s.Route(req(http.Header{}), miss); pod.Addr != "y:1" {
+		t.Fatalf("known load must beat missing metric, got %q", pod.Addr)
+	}
+
+	// all metrics missing → deterministic fallback (availability over accuracy),
+	// lexicographically smallest addr still gets the request
+	allMiss := []PodView{{Addr: "z:1"}, {Addr: "a:1"}}
+	if pod, err = s.Route(req(http.Header{}), allMiss); err != nil || pod.Addr != "a:1" {
+		t.Fatalf("all-missing must fall back to a:1, got (%q, %v)", pod.Addr, err)
 	}
 }
 

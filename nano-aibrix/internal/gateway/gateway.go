@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -38,7 +39,31 @@ const (
 	modelsPath      = "/v1/models"
 
 	forwardTimeout = 30 * time.Second // completion forward (Python _FORWARD_TIMEOUT)
+
+	// Issue #1: Client.Timeout alone is a whole-exchange budget — a black-holed
+	// IP (SYN dropped: pod deleted, stale CNI route, node lost) burns the entire
+	// 30s in the dial phase before failover can run, and a hung engine that
+	// accepts TCP but never writes response bytes does the same. Decompose the
+	// budget per phase (dial / response headers / total):
+	//   - dial 2s: black hole fails fast → failover at ~2s instead of ~30s.
+	//     Anchors: aibrix Envoy connect_timeout 6s (config/gateway/gateway.yaml:144,
+	//     Envoy default 5s); in-cluster healthy connect is sub-ms (RTT-band ×1000
+	//     margin) — fp cost under congestion is one extra attempt, fn cost is a
+	//     30s hang per request, so bias toward fail-fast (asymmetric cost).
+	//   - header 25s: catches the accept-but-never-respond failure mode.
+	dialTimeout   = 2 * time.Second
+	headerTimeout = 25 * time.Second
 )
+
+// forwardTransport phases the request budget: DefaultTransport's dialer is 30s
+// (== the whole request budget) and ResponseHeaderTimeout is 0 (unlimited) —
+// neither bounds the phase that actually hangs. Keep-alive pooling is default.
+func forwardTransport() *http.Transport {
+	return &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
+		ResponseHeaderTimeout: headerTimeout,
+	}
+}
 
 // Server wires a pod Provider + Strategy + self-metrics into HTTP handlers.
 type Server struct {
@@ -81,7 +106,7 @@ func NewWithPool(p pool.Provider, strategyName string, reg *prometheus.Registry)
 		pool:         p,
 		strategy:     s,
 		strategyName: strategyName,
-		client:       &http.Client{Timeout: forwardTimeout},
+		client:       &http.Client{Timeout: forwardTimeout, Transport: forwardTransport()},
 		reg:          reg,
 		routed: prometheus.NewCounterVec(prometheus.CounterOpts{
 			// client_golang v1.24 exposition is WYSIWYG (no auto _total suffix);
