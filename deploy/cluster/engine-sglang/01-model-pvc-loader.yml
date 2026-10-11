@@ -1,0 +1,40 @@
+# T4e · LV2 模型供给：loader Job 合成 C1 fixture → PVC（复用 T3 的 engine-model PVC，
+# 裁决⑥：loader 写、消费端只读挂，幂等可重跑；C1 fixture 单一事实源 c1_fixture.py）
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: engine-model
+  labels:
+    app: engine-sglang
+spec:
+  accessModes: [ReadWriteMany]  # minikube hostpath provisioner 支持 RWX
+  resources:
+    requests:
+      storage: 64Mi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: engine-sglang-model-loader
+  labels:
+    app: engine-sglang
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: engine-sglang-model-loader
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: loader
+          image: nano-stack/engine:sglang
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "/opt/mini-sglang/tests/c1_fixture.py", "/data/model"]  # 幂等：模型文件已存在即跳过
+          volumeMounts:
+            - name: model
+              mountPath: /data
+      volumes:
+        - name: model
+          persistentVolumeClaim:
+            claimName: engine-model

@@ -1,0 +1,68 @@
+# T4e · engine Deployment：GPU pod（time-slice 名额），模型从 PVC 只读挂载。
+# subPath 挂载到 /data/nano-model：C2 model_name = basename(model_path)（t4 §3 T4d），
+# 断言 Job 的 model 字段硬编码 "nano-model" 依赖此路径名。
+# 标签 model.aibrix.ai/name: nano-model —— T6 aibrix-style informer 收编前提（E-E1）。
+# 启动参数与 LV1 同构：sdpa 后端（fi 拒绝 head_dim=32，t4 §6.12）+ eager
+# （--cuda-graph-max-bs 0，sdpa 不 capture-safe）+ 固定页预算（不依赖 memory_ratio 启发式）。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: engine-sglang
+  labels:
+    app: engine-sglang
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: engine-sglang
+  template:
+    metadata:
+      labels:
+        app: engine-sglang
+        model.aibrix.ai/name: nano-model
+    spec:
+      containers:
+        - name: server
+          image: nano-stack/engine:sglang
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -m
+            - minisgl
+            - --model-path
+            - /data/nano-model
+            - --host
+            - 0.0.0.0
+            - --port
+            - "8000"
+            - --attention-backend
+            - sdpa
+            - --cuda-graph-max-bs
+            - "0"
+            - --num-pages
+            - "200000"
+            - --max-running-requests
+            - "8"
+          ports:
+            - containerPort: 8000
+          readinessProbe:  # /health ready 即可接流量（引擎 init 含 dist 起组 + JIT 缓存加载）
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 10
+            periodSeconds: 3
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 90
+            periodSeconds: 10
+          resources:
+            limits:
+              nvidia.com/gpu: 1
+          volumeMounts:
+            - name: model
+              mountPath: /data/nano-model
+              subPath: model
+              readOnly: true
+      volumes:
+        - name: model
+          persistentVolumeClaim:
+            claimName: engine-model

@@ -151,7 +151,7 @@ GET  /metrics         prometheus_client 文本（C2 7 指标）
 | E-B4 | T4c | radix 前缀缓存正确：同前缀两请求 radix match 命中，输出与非缓存路径一致 |
 | E-C1 | T4d | C2 合规矩阵：4 端点 × 正常/异常用例（400/404/422/503 + 错误体三字段 + finish_reason + usage 计数），TestClient/HTTP 断言 |
 | E-C2 | T4d | 同 seed 同输出：单请求 seed=42 两次，token ids bitwise 相等 |
-| E-C3 | T4d | /metrics 文本可解析且 7 指标名/类型/标签符合 C2 schema；**gauge 快照经消息链非零**（发一个请求后 queue_depth gauge 可见变化） |
+| E-C3 | T4d | /metrics 文本可解析且 8 指标名（契约表 7 行）/类型/标签符合 C2 schema；**gauge 快照经消息链非零**（发一个请求后 queue_depth gauge 可见变化） |
 | E-D1 | T4d | 并发吞吐 > 串行（PLAN 验证②） |
 | E-E1 | T4e | 集群内 Job 断言 = E-C1 同组断言打 Service（C5 R5）；pod 带 `model.aibrix.ai/name` 标签（T6 收编前提） |
 
@@ -202,6 +202,9 @@ docker build -f mini-sglang/Dockerfile -t nano-stack/engine:sglang . \
 9. **flashinfer 硬依赖**：norm/rotary/activation/sample 层渗透（attention/fi.py 之外），无替代路径——spike S1/S3 是 fork 存亡判据。
 10. ~~**退路**：PLAN 预授权 folder 退化~~ —— spike S1–S4 全绿，退路未触发。
 11. **libcuda.so stub 宿主来源**：flashinfer JIT 链接期 `-lcuda` 需要 stub，任何 wheel 都不带（属宿主驱动）；镜像构建时从构建机驱动（615.71.09）复制为 `/usr/local/cuda/lib64/stubs/libcuda.so`——构建机必须有 NVIDIA 驱动（本就是 GPU 机器前提）；运行时链接产物加载走 nvidia runtime 注入的驱动库，与 stub 无关。
+12. **fork-base 缺陷①（已修）：overlap 调度 finished 提前一拍**（server 模式专属；offline normal_loop 同拍处理所以不可见）：`overlap_loop` 先 launch 下一拍 forward（`complete_one()` 在 launch 路径推进 `device_len`）再处理上一拍输出 → 原 `finished = not req.can_decode` 是对 device_len 的预算前视，第 max_tokens-1 个 token 即带 finished → 前端 break 丢最后一条 token（E-C1 首跑 8→7/256→255 实证）。修复：改按 host 侧已生成计数判定（`len(req.input_ids) >= req.max_device_len`，scheduler/scheduler.py），超调度由 `_forward` 每拍的 `decode_manager.filter_reqs` 预算检查兜底（scheduler/decode.py:15）。
+13. **fork-base 缺陷②（已修）：wait_for_ack async generator 泄漏**：非流式 handler 在收到 finished 的同一 `yield` 处 break → generator 挂在 yield 点被 GC finalization（从 yield 点抛 GeneratorExit）→ 循环后的 `del ack_map/event_map` 永不执行 → 每个完成的 200 请求泄漏 1 entry → 污染 503 准入计数器（E-C1 首跑 5×200+4×503 实证）。修复：清理挪入 `try/finally`（server/api_server.py）。
+14. **nano config shim 补 dtype**：`args.py` 的 dtype="auto" 解析路径需读 `hf_config.dtype`（字符串），C1 weight sidecar 无此字段 → SimpleNamespace 按 hidden_act 先例补 declared default `"bfloat16"`（fixture 权重即 bf16 保存；utils/nano_config.py）。
 
 ## 7. 记录与提交计划
 
