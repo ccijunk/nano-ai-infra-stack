@@ -44,7 +44,12 @@ def encode(arr: np.ndarray) -> bytes:
 
 
 def decode(raw: bytes) -> np.ndarray:
-    """C6 file bytes → ndarray (bf16 arrives as uint16 container)."""
+    """C6 file bytes → ndarray (bf16 arrives as uint16 container).
+
+    Returns an array that owns its memory (writable copy) — np.frombuffer
+    hands out a read-only view into `raw`, and a caller writing in place
+    would crash with a confusing ValueError (issue #4 follow-up).
+    """
     if len(raw) < HEADER_FIXED or raw[:4] != MAGIC:
         raise FormatError("bad magic or truncated header")
     version, code, ndim, _reserved = struct.unpack("<BBBB", raw[4:8])
@@ -60,4 +65,4 @@ def decode(raw: bytes) -> np.ndarray:
     expected = int(np.prod(dims)) * dt.itemsize
     if len(payload) != expected:
         raise FormatError(f"payload {len(payload)}B != expected {expected}B")
-    return np.frombuffer(payload, dtype=dt).reshape(dims)
+    return np.frombuffer(payload, dtype=dt).reshape(dims).copy()
