@@ -41,7 +41,7 @@
 
 ## 2. 功能分析（Features）
 
-按数据流分层。**交付状态以 `impl-record/` 各线记录为准（主线全部交付，2026-10-13 快照）**——PLAN.md 状态行与甘特图滞后于实况，待集成方回写（见 §4）。
+按数据流分层。**交付状态以 `impl-record/` 各线记录为准（主线全部交付，2026-10-13 快照）**——PLAN 状态行与甘特图已于同日集成回写（root/027），与本文一致。
 
 ### F1 · 模型层 — `nano-model/`（T1，folder 自写）
 - **可插拔 attention registry**：统一 `AttentionLayer` 接口，变体即插件；每个变体声明自己的 **KV 组织**（下游 KVCacheManager 分池依据）——GQA（T1a 已完成）、MLA nope/pe 双通道 absorb+materialize 双路径（T1b）、SWA+CSA2 索引选块（T1c）、KDA 递归状态（T1d）
@@ -109,7 +109,7 @@
 
 ## 4. 现状与风险快照（2026-10-13）
 
-**主线全部交付**：T0a/T0b、T1a–T1e（全变体）、T2+T2b、T3+T3d、T4、T5 chunk 1–3（Go + KPA）、T5c+C6 v1.0、T6 E2E（E1–E6 全绿）。里程碑 M1（train→serve 首通）与 M2（全栈闭环 observe）均由各线 VERIFY 记录支撑达成。**PLAN.md 状态行与甘特图滞后于 impl-record 实况，待集成方批量回写**（线 agent 已按协议在自家记录声明完成）。
+**主线全部交付**：T0a/T0b、T1a–T1e（全变体）、T2+T2b、T3+T3d、T4、T5 chunk 1–3（Go + KPA）、T5c+C6 v1.0、T6 E2E（E1–E6 全绿）。里程碑 M1（train→serve 首通）与 M2（全栈闭环 observe）均由各线 VERIFY 记录支撑达成。~~PLAN 滞后~~ → 已于 2026-10-13 集成回写（root/027：十条任务条 + M1/M2 批量 `:done`，torch 决策表勘误 `2.13.0 → 2.9.1`，以 C4 冻结为准）。
 
 **计划期风险 → 实况**：
 1. ~~T4 SM86 JIT kernel 跑不通则退化 folder~~ → 已实测解除（engine/003 LV2 全绿，fork 保持 submodule 形态）；

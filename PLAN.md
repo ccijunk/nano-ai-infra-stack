@@ -1,6 +1,6 @@
 # nano-ai-infra-stack · Nano AI Infra 全栈计划
 
-> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**；2026-10-03 另立 **C4 镜像契约**（root/012）：单 base `torch 2.9.1+cu130` 统一四组件，base 归属迁至 `docker/`；2026-10-04 另立 **C5 验证契约**（root/014）：大依赖单例共享 + 两级验证（LV1 容器内挂载 / LV2 minikube），作废本机 `uv run`。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。2026-10-04 立项 **T5c nano-kvcache**（KV cache 存储库，platform 线，root/017）：T3b 只定 `KVOffloadTier` 接口（引擎侧 offload 实现归 T3 stretch），T5c 实现 L1/L2（进程内库 + PVC 共享，非独立服务），**C6 KV 共享存储契约**占位（T5c DESIGN 冻结，落 `doc/contracts/kv_share_format.md`）；T5b PD 路由以 T5c 为传输介质。2026-10-05 另立 **C7 形态保真契约**（root/019，`doc/contracts/production_fidelity.md`）：组件语言 = f(宿主进程, 嵌入接口, 生态母语)（七行源码锚点表），每个 DESIGN 必附 production mapping 节（降级声明三问），通道类型保真（KV 事件推送 / informer list-watch 不许 HTTP/轮询伪装），进程拓扑对齐 aibrix `cmd/` 四入口；对全部线只读，修订走 root 线。2026-10-05 **平台线转 Go**（root/022，C7 判据首次落地）：平台侧 daemon（gateway/autoscaler）无宿主锁定 → 生态母语裁定 **Go**（静态二进制 + distroless，锚 aibrix go.mod 1.22.5）；引擎进程内代码/mock engine 留 **Python**（宿主锁定/声明性理由）；C4 →v1.3（gateway 静态多阶段、autoscaler/mock-engine 新行、废止 mock 复用例外）、C5 →v2.2（Go LV1：golang 容器 + vendor 离线）；分期 3 未决项①收敛为 **client-go informer**。同日勘误（root/023）：**撤销 vendor 入库**——aibrix 不提交 vendor（生产锚点反向），依赖 pin = go.sum + 模块缓存单例（`.cache/go-mod → /go/pkg/mod`，HF `.cache/` 同款模式）；C4 →v1.4、C5 →v2.3。同日版本现代化（root/025）：go 指令 1.25 + golang:1.27-bookworm（aibrix 版本 pin 不属形态保真继承范围；1.22 EOL + 依赖修复被 go 指令墙挡死），govulncheck 全层级归零；C4 →v1.6、C5 →v2.4。同日 **T5 分期 3 chunk 1 交付**（platform/006）：Go 重写 gateway + 决策核（strategy/pool/metrics/autoscaler/hpa）+ cmd/gateway，V1–V9 全绿（host + LV1-a 离线容器）；gateway:t5 / mock-engine:t5 两镜像构建 + R6 自检过；Python 超集删除，mock_engine 留守为 V5 载体；chunk 2 = autoscaler daemon（client-go）+ minikube LV2（V10–V13）。
+> 状态：T0a/T0b/T1a 已完成（2026-10-02，root/001、008、009）；**C2 v1.2 冻结 sign-off（2026-10-03，root/011，含 Responses 演进预留钩子 H1–H4）——四线解锁并行**；2026-10-03 另立 **C4 镜像契约**（root/012）：单 base `torch 2.9.1+cu130` 统一四组件，base 归属迁至 `docker/`；2026-10-04 另立 **C5 验证契约**（root/014）：大依赖单例共享 + 两级验证（LV1 容器内挂载 / LV2 minikube），作废本机 `uv run`。2026-10-02 复审修订：T1 拆垂直切片（T1a–T1e）、补训练语料与 nano MLA 维度；依赖 DAG——T1a 契约冻结为唯一串行根（root/004）；impl-record 按线分目录支持多 agent 并行（root/005）。2026-10-04 立项 **T5c nano-kvcache**（KV cache 存储库，platform 线，root/017）：T3b 只定 `KVOffloadTier` 接口（引擎侧 offload 实现归 T3 stretch），T5c 实现 L1/L2（进程内库 + PVC 共享，非独立服务），**C6 KV 共享存储契约**占位（T5c DESIGN 冻结，落 `doc/contracts/kv_share_format.md`）；T5b PD 路由以 T5c 为传输介质。2026-10-05 另立 **C7 形态保真契约**（root/019，`doc/contracts/production_fidelity.md`）：组件语言 = f(宿主进程, 嵌入接口, 生态母语)（七行源码锚点表），每个 DESIGN 必附 production mapping 节（降级声明三问），通道类型保真（KV 事件推送 / informer list-watch 不许 HTTP/轮询伪装），进程拓扑对齐 aibrix `cmd/` 四入口；对全部线只读，修订走 root 线。2026-10-05 **平台线转 Go**（root/022，C7 判据首次落地）：平台侧 daemon（gateway/autoscaler）无宿主锁定 → 生态母语裁定 **Go**（静态二进制 + distroless，锚 aibrix go.mod 1.22.5）；引擎进程内代码/mock engine 留 **Python**（宿主锁定/声明性理由）；C4 →v1.3（gateway 静态多阶段、autoscaler/mock-engine 新行、废止 mock 复用例外）、C5 →v2.2（Go LV1：golang 容器 + vendor 离线）；分期 3 未决项①收敛为 **client-go informer**。同日勘误（root/023）：**撤销 vendor 入库**——aibrix 不提交 vendor（生产锚点反向），依赖 pin = go.sum + 模块缓存单例（`.cache/go-mod → /go/pkg/mod`，HF `.cache/` 同款模式）；C4 →v1.4、C5 →v2.3。同日版本现代化（root/025）：go 指令 1.25 + golang:1.27-bookworm（aibrix 版本 pin 不属形态保真继承范围；1.22 EOL + 依赖修复被 go 指令墙挡死），govulncheck 全层级归零；C4 →v1.6、C5 →v2.4。同日 **T5 分期 3 chunk 1 交付**（platform/006）：Go 重写 gateway + 决策核（strategy/pool/metrics/autoscaler/hpa）+ cmd/gateway，V1–V9 全绿（host + LV1-a 离线容器）；gateway:t5 / mock-engine:t5 两镜像构建 + R6 自检过；Python 超集删除，mock_engine 留守为 V5 载体；chunk 2 = autoscaler daemon（client-go）+ minikube LV2（V10–V13）。**2026-10-13 集成回写（root/027）：六线主线全部交付**——T1b–T1e（variants/001–004，GPU 数值验证 T1b 20/20、T1c 28/28）、T2/T2b（train/001–002，双 pod GPU 训练 Job）、T3+T3d（engine/001–002，T3d = SWA 多池 block manager 增补交付）、T4（engine/003，SM86 风险实测解除）、T5 chunk 1–3（platform/001–011，Go + client-go informer + KPA 双轨）、T5c + C6 v1.0（platform/011，bf16 uint16 seam）、T6 E2E（platform/012，E1–E6 全绿 + overview.md）——**里程碑 M1（train→serve 首通）/ M2（全栈闭环 observe）达成**；剩余 = stretch 清单（T2c / T3b / T5b / Triton grouped GEMM / DRA）。同日 torch 决策表勘误：`2.13.0 → 2.9.1`（以 C4 冻结为准）。全仓需求/功能分析见 `doc/requirements_features_analysis.md`（root/026）。
 
 ## 目标
 
@@ -34,26 +34,26 @@ gantt
 
     section 训练线
     minikube+GPU透传+time-slicing        :done, t0b, after t0a, 1d
-    T2 nano-deepspeed（C1+T0b）          :t2, after c, 7d
+    T2 nano-deepspeed（C1+T0b）          :done, t2, after c, 7d
 
     section T1 变体线
-    T1b MLA（C3）                        :t1b, after c, 3d
-    T1c SWA+CSA2（C3）                   :t1c, after c, 3d
-    T1d KDA（C3）                        :t1d, after c, 3d
-    T1e MoE-FFN+执行策略收口（C3）       :t1e, after c, 4d
+    T1b MLA（C3）                        :done, t1b, after c, 3d
+    T1c SWA+CSA2（C3）                   :done, t1c, after c, 3d
+    T1d KDA（C3）                        :done, t1d, after c, 3d
+    T1e MoE-FFN+执行策略收口（C3）       :done, t1e, after c, 4d
 
     section 引擎线
-    T3 nano-vllm（C1+C2+C3）             :t3, after c, 7d
-    T4 mini-sglang（C1+C2，VERIFY 需 T3）:t4, after c, 5d
+    T3 nano-vllm（C1+C2+C3）             :done, t3, after c, 7d
+    T4 mini-sglang（C1+C2，VERIFY 需 T3）:done, t4, after c, 5d
 
     section 平台线
-    T5 nano-aibrix（C2，mock engine 起步）:t5, after c, 7d
-    T5c nano-kvcache（实现 T3b 接口，冻结 C6）:t5c, after t5, 4d
-    T6 端到端编排（需全部镜像）          :t6, after t5c, 5d
+    T5 nano-aibrix（C2，mock engine 起步）:done, t5, after c, 7d
+    T5c nano-kvcache（实现 T3b 接口，冻结 C6）:done, t5c, after t5, 4d
+    T6 端到端编排（需全部镜像）          :done, t6, after t5c, 5d
 
     section 里程碑
-    端到端 train→serve 首通             :milestone, m1, after t2, 0d
-    全栈闭环 observe                     :milestone, m2, after t6, 0d
+    端到端 train→serve 首通             :done, milestone, m1, after t2, 0d
+    全栈闭环 observe                     :done, milestone, m2, after t6, 0d
 ```
 
 ## 设计原则
@@ -177,7 +177,7 @@ training-ai-infra/                     # harness（本仓库）
 
 | 决策点 | 默认 | 备选 |
 |--------|------|------|
-| 硬件 | GPU-first：RTX 3050 Ti Laptop 4GB，torch 2.13.0+cu130，bf16 可用（已实测） | CPU fallback，不改架构 |
+| 硬件 | GPU-first：RTX 3050 Ti Laptop 4GB，torch 2.9.1+cu130（2026-10-13 勘误，以 C4 冻结为准），bf16 可用（已实测） | CPU fallback，不改架构 |
 | 部署形态 | T1/T3/T4 本机 in-process（开发迭代）；T2 训练作业与 T5 平台层跑 minikube（K8s-native，GPU 透传 + `nvidia.com/gpu` 扩展资源调度；选 minikube 非 kind：`--gpus all` 简单 + addons） | kind（更快，偏 CI，GPU 透传要额外 RuntimeClass 配置） |
 | 监控 | kube-prometheus-stack（Helm）+ nano 组件自暴露 /metrics | OTel + Jaeger 请求级 trace（stretch） |
 | T2 并行深度 | torch.distributed 双形态：本地单进程模拟 + minikube 双 pod 真分布式（gloo）；TP 列切/行切 + ZeRO stage 1/2；stage 3 / offload 不做 | 纯单卡 trainer（违反形态保真） |
