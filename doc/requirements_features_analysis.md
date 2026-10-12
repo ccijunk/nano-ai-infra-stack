@@ -41,52 +41,52 @@
 
 ## 2. 功能分析（Features）
 
-按数据流分层；「交付状态」取自 PLAN 甘特图（2026-10-05 平台线 chunk 1 交付后）。
+按数据流分层。**交付状态以 `impl-record/` 各线记录为准（主线全部交付，2026-10-13 快照）**——PLAN.md 状态行与甘特图滞后于实况，待集成方回写（见 §4）。
 
 ### F1 · 模型层 — `nano-model/`（T1，folder 自写）
 - **可插拔 attention registry**：统一 `AttentionLayer` 接口，变体即插件；每个变体声明自己的 **KV 组织**（下游 KVCacheManager 分池依据）——GQA（T1a 已完成）、MLA nope/pe 双通道 absorb+materialize 双路径（T1b）、SWA+CSA2 索引选块（T1c）、KDA 递归状态（T1d）
 - **FFN registry**：dense 与 nano MoE-FFN（router top-2 + load balancing loss 占位）双实现
 - **执行策略双实现**：每变体 naive（materialize N×N）与 flash 风格（分块 online softmax）双路径，数值一致——对应 vLLM attention backend 抽象
 - **权重契约 C1**：safetensors key/shape/dtype 表，全栈统一加载格式
-- 状态：T1a 完成（契约冻结 + 端到端最早跑通）；T1b–T1e 待做
+- 状态：**T1a–T1e 全部交付**（variants/001–004；GPU 数值验证 T1b 20/20、T1c 28/28，T1d 递归状态 32KB/层恒定，T1e fused_moe 四阶段）
 
 ### F2 · 训练层 — `nano-deepspeed/`（T2，fork-and-modify）
 - **TP 列切/行切 + ZeRO stage 1/2**，同一份代码双形态：本地单进程模拟（开发迭代）+ minikube 双 pod 真分布式（torchrun + gloo，真 all-reduce）
 - **checkpoint save/resume**：optimizer + RNG state 落 PV；resume 后 loss 曲线与不中断一致
 - 语料 tiny-shakespeare（char-level，与 T1 tokenizer 对齐）
-- 状态：待做（依赖 C1 + T0b，均已就绪）
+- 状态：**T2 + T2b 交付**（train/001–002：本机段 V1–V8+V10 全过；集群段 = 镜像化 + minikube 双 pod GPU 训练 Job）
 
 ### F3 · 推理层 — `nano-vllm/`（T3）与 `mini-sglang/`（T4），双引擎
 - **同一契约对齐的双引擎**：都实现 C2 server 契约（OpenAI 兼容 `/v1/completions` + Prometheus `/metrics`）+ 按 C1 加载权重——无代码依赖，契约即对齐
 - T3 基座：PagedAttention 式 block manager + continuous batching + prefix caching + CUDA graph（~1.2k 行上游）
 - T4 基座：RadixCache + Chunked Prefill + Overlap Scheduling（~5k 行，与 SGLang 同构）
 - **跨引擎一致性**：同权重同 seed 输出一致（VERIFY 阶段，需 T3 先完成）
-- 状态：均待做；T4 有 SM86 JIT kernel 风险，跑不通则退化 folder
+- 状态：**T3（含 T3d SWA 多池 block manager）+ T4 全部交付**（engine/001–003：LV1 + LV2 断言全绿；SM86 JIT 风险已实测解除；T4 交付中顺带修复两个 fork 基座缺陷）
 
 ### F4 · 平台层 — `nano-aibrix/`（T5，folder 自写，**Go**）
 - gateway（统一 OpenAI 入口）+ engine registry（vllm/sglang adapter）+ 路由策略（round-robin vs prefix-aware）
 - **autoscaler daemon**：client-go informer/list-watch 模式 watch Prometheus 指标 → 扩缩容 → **scale-to-zero**
 - mock engine（按 C2 的 stub，引擎未就绪即可联调）
-- 状态：**chunk 1 已交付**（root/025：Go 重写 gateway + 决策核 + cmd/gateway，V1–V9 全绿，gateway:t5 / mock-engine:t5 双镜像）；chunk 2 = autoscaler daemon + minikube LV2
+- 状态：**chunk 1–3 全部交付**（platform/001–011：Go 重写 gateway + 决策核 → client-go informer autoscaler + LV2 V10–V13 → KPA 双轨扩缩）
 
 ### F5 · KV 传输 — `nano-kvcache/`（T5c，folder 自写）
 - 实现 T3b 的 `KVOffloadTier` Protocol（结构化子类型，不 import 引擎）
 - L1 进程内存储 + 驱逐（lru 必做 / s3fifo 选做）；L2 PVC 文件布局（文件名 = block hash，冻结为 **C6 契约**）
 - 定位：PD 分离（T5b stretch）的 KV 传输介质（aibrix SHFS 同构——P/D 无直连）
-- 状态：待做
+- 状态：**T5c 交付 + C6 v1.0 冻结**（platform/011：LV1-a/b + LV2 全绿，bf16 uint16-container seam 验证）
 
 ### F6 · 编排与观测 — `deploy/` + `demos/`（T6）
 - 声明式 manifests：namespace / 双引擎 Deployment+Service / gateway / 压测 Job（shared-prefix workload）/ ServiceMonitor + Grafana dashboard ConfigMap
 - 观测面：QPS、TTFT、queue depth、cache hit、replicas 扩缩曲线
 - 验证场景：prefix 路由粘滞、kill pod failover、压测驱动扩容 → 撤压 scale-to-zero、GPU pod vs CPU pod 吞吐对比
-- 状态：待做（串行边：需全部镜像）
+- 状态：**T6 E2E 交付**（platform/012：E1–E6 全绿——demand-wake、informer podIP 路由、loadgen 重试语义、dynamic-shape torch.compile 压 recompile 308→1.06）；`doc/overview.md` 已交付
 
 ### F7 · 工程基础设施（横切，root 线）
 - 七契约体系 C1–C7（`doc/contracts/`，代码即规范的 C3 除外）
 - 双 L1 镜像基座：`base:torch-cu13-py312`（GPU，5.89GB，torch 2.9.1+cu130 单例）+ `base:py312-slim`（CPU 平台组件，128MB）；L2 只加自身依赖
 - 多 agent 线协议：五线（root/train/variants/engine/platform）分目录记录，线内一次一个 Topic，PLAN.md 仅 root 写域
 - minikube 集群手册（`minikube/AGENTS.md`：resume 优先、GPU 透传、time-slicing replicas=4、事故预案）
-- 状态：随行进持续维护；C4 v1.6 / C5 v2.4 已冻结
+- 状态：C4 v1.6 / C5 v2.4 / C6 v1.0 / C7 已冻结；随行进持续维护
 
 ---
 
@@ -107,17 +107,22 @@
 
 ---
 
-## 4. 现状与风险快照（2026-10-05 后）
+## 4. 现状与风险快照（2026-10-13）
 
-**已完成**：仓库落地 + 三 submodule pin（T0a）、minikube GPU 透传 + time-slicing（T0b）、T1a 核心切片 + C1/C2/C3 冻结、C4/C5/C7 契约、T5 chunk 1（Go gateway + 双镜像）。
+**主线全部交付**：T0a/T0b、T1a–T1e（全变体）、T2+T2b、T3+T3d、T4、T5 chunk 1–3（Go + KPA）、T5c+C6 v1.0、T6 E2E（E1–E6 全绿）。里程碑 M1（train→serve 首通）与 M2（全栈闭环 observe）均由各线 VERIFY 记录支撑达成。**PLAN.md 状态行与甘特图滞后于 impl-record 实况，待集成方批量回写**（线 agent 已按协议在自家记录声明完成）。
 
-**在途/待做**：T2（train 线）、T1b–T1e（variants 线）、T3/T4（engine 线）、T5 chunk 2 + T5c（platform 线）、T6 收官。
+**计划期风险 → 实况**：
+1. ~~T4 SM86 JIT kernel 跑不通则退化 folder~~ → 已实测解除（engine/003 LV2 全绿，fork 保持 submodule 形态）；
+2. minikube 单机 RAM 瓶颈 → 存续的运维事实（监控组件资源 request 需压低，见 PLAN T5 资源备忘）；
+3. time-slicing 无隔离 → 已知边界（nano 显存小故可控；四种共享模式对照保留为学习点）；
+4. T4→T3 跨引擎验证依赖 → 已按序完成（E 系断言全绿）。
 
-**已声明的风险**（PLAN 原文）：
-1. T4 的 mini-sglang JIT kernel 面向 Hopper，3050 Ti（SM86）跑不通则退化 folder 从零写；
-2. minikube 单机瓶颈预计是 **RAM 不是 VRAM**（kube-prometheus-stack 需压低资源 request）；
-3. time-slicing 无隔离——nano 显存小故可控，但同卡多 pod 无硬边界（对照 MIG/MPS 学习点）；
-4. 引擎两条线的 VERIFY 交叉检查（T4 输出一致性）依赖 T3 完成——engine 线内唯一的先后点。
+**剩余工作 = stretch 清单**（均为有意延后，非欠账）：
+- T2c：训练 MoE 配置 + load balancing loss 落地 + EP 阅读映射
+- T3b：CUDA graph decode capture/replay（launch overhead 实测）
+- T5b：PD 分离两阶段路由（T5c 已备好 KV 传输介质 + 前缀影子索引设计）
+- Triton grouped GEMM 真内核（T1e 留的执行策略插槽）
+- DRA（K8s 1.34 GA）对 device plugin 的两代 GPU 分配 API 对比（T0b stretch）
 
 ---
 
