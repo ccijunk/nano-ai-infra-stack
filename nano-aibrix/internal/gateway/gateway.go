@@ -8,7 +8,11 @@
 // tried at most once, strategy's choice first) → export gateway-own metrics
 // (nano_gateway_routed_total{strategy,pod} counts every forward attempt;
 // nano_gateway_no_upstream_total counts requests that found no ready pod —
-// the scale-from-zero demand signal, platform/008 ruling ②).
+// the scale-from-zero demand signal, platform/008 ruling ②). Per-pod series
+// are EVICTED when a pod leaves the route table (issue #2: providers
+// implementing pool.PodDeleteSource report exits → DeleteLabelValues), so
+// the process registry stays bounded by ~live pods; the static provider's
+// fixed addr set is naturally bounded.
 //
 // The gateway never validates or rewrites C2 payloads — engines own the
 // contract (H4: request-scoped). Raw request bodies are forwarded byte-
@@ -125,6 +129,17 @@ func NewWithPool(p pool.Provider, strategyName string, reg *prometheus.Registry)
 		}),
 	}
 	reg.MustRegister(srv.routed, srv.failover, srv.noUpstream)
+	// Issue #2: if the provider reports pod exits (informer), evict the pod's
+	// routed/failover series on exit — DeleteLabelValues removes the time
+	// series from the exposition and shrinks the in-process map (safe against
+	// concurrent Inc per client_golang docs). Reused IPs re-create series with
+	// correct attribution.
+	if src, ok := p.(pool.PodDeleteSource); ok {
+		src.OnPodDelete(func(_ string, addr string) {
+			srv.routed.DeleteLabelValues(srv.strategyName, addr)
+			srv.failover.DeleteLabelValues(srv.strategyName, addr)
+		})
+	}
 	return srv, nil
 }
 

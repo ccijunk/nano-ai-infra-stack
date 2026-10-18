@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -60,8 +61,24 @@ func main() {
 			log.Fatalf("%s is required", name)
 		}
 	}
-	if *minReplicas > *maxReplicas {
-		log.Fatal("--min must be <= --max")
+	// Issue #2: every flag check runs BEFORE any client construction —
+	// NewPodWake below blocks until the informer cache syncs, and a bad
+	// --algorithm used to fatal only after that (old order: check at :103,
+	// blocking call at :89). Per-tick poison values (target 0 → HPAReplicas
+	// divide-by-zero every reconcile tick, error logged but never exiting)
+	// are rejected here, at startup.
+	if err := validateScalingFlags(*algorithm, *minReplicas, *maxReplicas,
+		*targetQueue, *targetKV, *stabilization, *interval); err != nil {
+		log.Fatal(err)
+	}
+	var kpaCfg *autoscaler.KPAConfig // built early: same constructor validation, earlier failure
+	if *algorithm == "kpa" {
+		var err error
+		kpaCfg, err = autoscaler.NewKPAConfig(*panicThreshold, *maxScaleUpRate,
+			*maxScaleDownRate, *upTolerance, *downTolerance)
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	cfg, err := kubeConfig(*kubeconfig)
@@ -100,17 +117,7 @@ func main() {
 	r.Demand = demand     // scale-from-zero floor (platform/008 ②)
 	r.Guard = nil         // hit-ratio veto: queue-only run (platform/008 ③)
 	r.Wake = wake.C()     // informer events trigger reconcile (PLAN L162)
-	switch *algorithm {
-	case "hpa": // chunk-2 reactive trunk: no KPA state (§2.4 rule 5)
-	case "kpa":
-		r.KPA, err = autoscaler.NewKPAConfig(*panicThreshold, *maxScaleUpRate,
-			*maxScaleDownRate, *upTolerance, *downTolerance)
-		if err != nil {
-			log.Fatal(err)
-		}
-	default:
-		log.Fatalf("--algorithm must be hpa|kpa, got %q", *algorithm)
-	}
+	r.KPA = kpaCfg        // nil = hpa trunk, set = kpa dual-track (validated above)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -125,4 +132,34 @@ func kubeConfig(path string) (*rest.Config, error) {
 	}
 	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
 		&clientcmd.ClientConfigLoadingRules{ExplicitPath: path}, nil).ClientConfig()
+}
+
+// validateScalingFlags checks every flag that must abort at startup instead
+// of poisoning per-tick decisions (issue #2 ③). KPA-specific parameter rules
+// (threshold/rates/tolerances) live in autoscaler.NewKPAConfig — main builds
+// the config before any blocking call, so that constructor IS the early
+// check; this function covers the shared decision inputs.
+func validateScalingFlags(algorithm string, minReplicas, maxReplicas int,
+	targetQueue, targetKV float64, stabilization, interval time.Duration) error {
+	switch algorithm {
+	case "hpa", "kpa":
+	default:
+		return fmt.Errorf("--algorithm must be hpa|kpa, got %q", algorithm)
+	}
+	if minReplicas > maxReplicas {
+		return errors.New("--min must be <= --max")
+	}
+	if targetQueue <= 0 {
+		return fmt.Errorf("--target-queue-depth must be > 0, got %v", targetQueue)
+	}
+	if targetKV <= 0 || targetKV > 1 {
+		return fmt.Errorf("--target-kv-utilization must be in (0,1], got %v", targetKV)
+	}
+	if stabilization <= 0 {
+		return fmt.Errorf("--stabilization-window must be > 0, got %v", stabilization)
+	}
+	if interval <= 0 {
+		return fmt.Errorf("--interval must be > 0, got %v", interval)
+	}
+	return nil
 }

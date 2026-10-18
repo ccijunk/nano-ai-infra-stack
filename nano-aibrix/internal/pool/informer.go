@@ -44,6 +44,16 @@ import (
 // gateway restart (the informer picks new pods up automatically).
 const ModelLabelName = "model.aibrix.ai/name"
 
+// PodDeleteSource is an optional Provider capability (issue #2): reports pods
+// leaving the watch cache so series owners can evict per-pod label values
+// (gateway routed/failover → DeleteLabelValues), keeping the process metric
+// registry bounded by ~live pods instead of every address ever routed. The
+// static provider's fixed addr set is naturally bounded and does not
+// implement this.
+type PodDeleteSource interface {
+	OnPodDelete(fn func(name, addr string))
+}
+
 // InformerOptions configures the informer provider.
 type InformerOptions struct {
 	Model      string // required: label value on engine pods
@@ -63,8 +73,9 @@ type Informer struct {
 	baseInterval time.Duration // refresh cadence for healthy pods
 	maxBackoff   time.Duration // per-pod scrape backoff cap
 
-	mu    sync.Mutex
-	state map[string]*podMetricState // pod name → scrape state
+	mu       sync.Mutex
+	state    map[string]*podMetricState  // pod name → scrape state
+	onDelete func(name, addr string)     // issue #2 eviction observer (single)
 }
 
 // podMetricState is the per-pod metric ownership aibrix's Store keeps
@@ -129,10 +140,21 @@ func NewInformerFor(ctx context.Context, cs kubernetes.Interface, o InformerOpti
 	// scrape state for deleted pods (Pods() filters the cache directly).
 	_, _ = inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		DeleteFunc: func(obj any) {
-			if key, ok := podName(obj); ok {
-				p.mu.Lock()
-				delete(p.state, key)
-				p.mu.Unlock()
+			name, addr := deletedPod(obj, p.port)
+			p.mu.Lock()
+			if name != "" {
+				delete(p.state, name)
+			}
+			fn := p.onDelete
+			p.mu.Unlock()
+			// Issue #2: report the exit so series owners (gateway routed/failover)
+			// can evict the pod's label values — the process registry stays
+			// bounded by ~live pods instead of every address ever routed. The
+			// hook runs outside p.mu (owners keep their own locks). A pod deleted
+			// in the cache-sync → hook-registration gap leaves at most one stale
+			// series per gateway lifetime (declared, negligible).
+			if fn != nil && addr != "" {
+				fn(name, addr)
 			}
 		},
 	})
@@ -223,6 +245,35 @@ func podName(obj any) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// deletedPod extracts (name, addr) from a delete event for eviction observers.
+// The address uses the IP snapshot only — deliberately NOT podAddr's
+// readiness gate: a pod that served traffic and went unready before deletion
+// still owns routed/failover series that must be evicted (issue #2).
+func deletedPod(obj any, port int) (name, addr string) {
+	pod, _ := obj.(*corev1.Pod)
+	if pod == nil {
+		if unk, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+			pod, _ = unk.Obj.(*corev1.Pod)
+		}
+	}
+	if pod == nil || pod.Name == "" {
+		return "", ""
+	}
+	if pod.Status.PodIP == "" {
+		return pod.Name, "" // never routable → no series to evict
+	}
+	return pod.Name, fmt.Sprintf("%s:%d", pod.Status.PodIP, port)
+}
+
+// OnPodDelete registers the single eviction observer (issue #2). Registering
+// after NewInformerFor returns is expected (the gateway wires it post
+// construction); see the DeleteFunc comment for the sync-gap bound.
+func (p *Informer) OnPodDelete(fn func(name, addr string)) {
+	p.mu.Lock()
+	p.onDelete = fn
+	p.mu.Unlock()
 }
 
 // refreshLoop is the per-pod metrics owner (B ruling ②): it scrapes only pods
