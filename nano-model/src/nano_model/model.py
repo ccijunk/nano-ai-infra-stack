@@ -15,6 +15,8 @@ DTYPE_MAP = {"bfloat16": torch.bfloat16, "float32": torch.float32, "float16": to
 class NanoModel(nn.Module):
     """decoder-only transformer（RMSNorm / RoPE / GQA / SwiGLU）+ tied lm_head。
 
+    untied 仅内存构造合法（实验用）；save/load IO 路径显式拒绝——C1 §键表只定义
+    tied 落盘规则，静默按 tied 处理会丢 lm_head（issue #3，方向 b）。
     训练态自包含：无 context、无 paged KV cache、无 TP（T3 以适配器桥接，见设计文档 §5）。
     """
 
@@ -38,7 +40,16 @@ class NanoModel(nn.Module):
 
     @torch.no_grad()
     def save_pretrained(self, out_dir: str | Path) -> Path:
-        """C1：model.safetensors（bf16）+ config.json。键带 `model.` 前缀；tied 时不存 lm_head。"""
+        """C1：model.safetensors（bf16）+ config.json。键带 `model.` 前缀；tied 时不存 lm_head。
+
+        untied 显式拒绝（issue #3 方向 b）：任何文件系统副作用之前 fail-loud。
+        """
+        if not self.config.tie_word_embeddings:
+            raise NotImplementedError(
+                "save_pretrained 仅支持 tie_word_embeddings=True（C1 §键表只定义 tied 落盘："
+                "lm_head 不存，加载方自行绑定 embed_tokens）；untied 落盘 = issue #3 方向 a，"
+                "未来 Topic 再议——现在显式拒绝，防 lm_head 静默丢失"
+            )
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         dtype = DTYPE_MAP[self.config.dtype]
@@ -64,6 +75,11 @@ class NanoModel(nn.Module):
         """
         in_dir = Path(in_dir)
         config = NanoConfig.load(in_dir / "config.json")
+        if not config.tie_word_embeddings:
+            raise NotImplementedError(
+                "load_pretrained 仅支持 tie_word_embeddings=True（C1 §键表只定义 tied 形态："
+                "lm_head 不存，随 embed_tokens 绑定同步）；untied = issue #3 方向 a，未来 Topic 再议"
+            )
         model = cls(config, attention_name, ffn_name)
         state = load_file(in_dir / "model.safetensors", device="cpu")
         backbone_state = {k.removeprefix("model."): v for k, v in state.items()}

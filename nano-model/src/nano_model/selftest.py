@@ -260,6 +260,30 @@ def v11_generate(device: str) -> None:
     _check("V11 generate", g1 == g2 and g1.startswith("First Citizen:\n"), f"len={len(g1)}")
 
 
+def v12_untied_io_rejected() -> None:
+    """issue #3 回归：untied 进入 save/load IO 路径 → NotImplementedError（fail-loud，防静默丢 lm_head）。"""
+    cfg = NanoConfig(vocab_size=65, tie_word_embeddings=False)
+    model = NanoModel(cfg)  # untied 内存构造合法：lm_head 独立初始化，与 embed 不同源
+    ok = not torch.equal(model.lm_head.weight, model.model.embed_tokens.weight)
+    detail = []
+    with tempfile.TemporaryDirectory() as td:
+        try:
+            model.save_pretrained(td)
+            ok = False  # pragma: no cover
+        except NotImplementedError as e:
+            ok = ok and "C1" in str(e) and not Path(td, "model.safetensors").exists()
+            detail.append("save 拒绝（副作用前 fail-loud）")
+    with tempfile.TemporaryDirectory() as td:
+        cfg.save(Path(td) / "config.json")  # 只给 config：load 应在读 safetensors 之前拒绝
+        try:
+            NanoModel.load_pretrained(td)
+            ok = False  # pragma: no cover
+        except NotImplementedError as e:
+            ok = ok and "C1" in str(e)
+            detail.append("load 拒绝")
+    _check("V12 untied IO rejected", ok, f"{detail}（消息含 C1 依据；untied 内存构造不受影响）")
+
+
 # ---------------- T1b · MLA（doc/topics/t1b_mla.md §4） ----------------
 
 
@@ -1058,6 +1082,7 @@ def main() -> None:
     v9_tokenizer()
     v10_training_smoke(device)
     v11_generate(device)
+    v12_untied_io_rejected()
     m1_registry()
     m2_materialize(device)
     m3_rope_decoupling(device)
@@ -1093,7 +1118,7 @@ def main() -> None:
     f2_mla_flash_equals_materialize(device)
     f3_closeout_semantics(device)
     f4_memory_demo(device)
-    print(f"\nall {len(_PASS)} checks passed (V1-V11 + M1-M7 + S1-S8 + K1-K9 + E1-E6 + F1-F3)")
+    print(f"\nall {len(_PASS)} checks passed (V1-V12 + M1-M7 + S1-S8 + K1-K9 + E1-E6 + F1-F3)")
 
 
 if __name__ == "__main__":
