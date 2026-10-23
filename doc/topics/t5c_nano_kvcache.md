@@ -83,3 +83,12 @@ class TwoTierCache:
 **LV2（minikube 单 pod 双容器共享 PVC）**：initContainer put → 主容器 get 相等（PVC 跨容器共享 = PD 传输介质的机制证明）
 
 **完成判据**：LV1-a/b 全绿 + LV2 Job 全绿 + C6 契约文件落盘。
+
+## 6. 验收补遗（issue #11 第三梯队 T5c 部分 + issue #4 修复，2026-10-11）
+
+原 §5 三关覆盖功能正路；本节补负向/并发/集群级场景（issue #11 "做完 feature 忘了写验收" 对照项）：
+
+- **场景 A · 真 offload 路径**：lv2_pvc_share.yml 的 writer L1 从 1MB 缩至 256B——恰容 2 块 ×128B，第 3 块 put 触发 LRU 驱逐（断言 `evictions==1`），write-through 保证 L2 全量落盘；reader 空 L1 从 PVC 逐元素 get 相等。「L1→L2 offload/roundtrip 数值一致」从 write-through 直写升级为驱逐路径可见（issue #11 场景 1）。
+- **场景 B · 损坏块 = miss 不 = 错误结果**（C6 §4 原子性判据）：新 `manifests/lv2_neg_corrupt.yml`——seed 容器 put 3 块后破坏**已发布**文件（garbage 覆写 + 截断）；reader 断言坏块 get → None（绝不返回错误数据）、好块数值不变、unknown hash miss、后续 put/get 不受污染。LV1 单进程负向（V4）已有，此为集群级载体（issue #11 场景 2）。
+- **场景 C · 共享 FS 并发读写一致性**：新 `manifests/lv2_concurrent.yml`——双主容器并发对同一 20-hash 集交错 put（各写各值），每轮 get 断言「结果 ∈ {vA, vB}」——原子发布判据（读者永远看到某一个完整写者的值，绝无交错垃圾）；两写者落 sentinel 文件，judge 容器等齐后收尾：全 hash 可解码 + 无 `*.tmp` 残留（issue #11 场景 3）。
+- **issue #4 修复（场景 B/C 的负向载体前置）**：`put()` 的确定性 tmp 名 `<hash>.bin.tmp` 在共享 FS 上被两个写者交错覆写 → `tempfile.mkstemp` 唯一 tmp 名（写完仍 `os.replace`，C6 §4 语义不变）；`decode()` 的 `np.frombuffer` 只读视图 → 返回 `.copy()` 可写数组（调用方原地写不再崩）；LV1 新增 multiprocessing 并发发布测试 + decode 可写断言。

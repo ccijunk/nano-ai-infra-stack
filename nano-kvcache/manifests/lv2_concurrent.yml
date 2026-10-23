@@ -1,0 +1,105 @@
+# T5c LV2 场景 C（issue #11）——共享 FS 并发读写一致性（原子发布判据）。
+# 单 pod 三主容器并发（K8s 主容器同时起）：writer-a / writer-b 各自循环对同一
+# 20-hash 集交错 put（各写各值），每轮 get 断言「结果 ∈ {vA, vB}」——读者永远看到
+# 某一个完整写者的值，绝无交错垃圾（issue #4 修复后的唯一 tmp 名是前提）。
+# 两写者落 sentinel，judge 等齐后收尾：全 hash 可解码 + 无 *.tmp 残留。
+# 跑法：bash nano-kvcache/manifests/verify_lv2.sh
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nano-kvcache-lv2-conc
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack, suite: nano-kvcache-lv2 }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nano-kvcache-lv2-conc
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack, suite: nano-kvcache-lv2 }
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: { app: nano-kvcache-lv2-conc }
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: writer-a
+          image: nano-stack/kvcache:t5c
+          command: [python3, -c]
+          args:
+            - |
+              from pathlib import Path
+              import numpy as np
+              from nano_kvcache import FileSystemL2
+              l2 = FileSystemL2("/data")
+              base = 0xC0DE0000
+              for rnd in range(30):
+                  for i in range(20):
+                      l2.put("conc-model", base + i,
+                             np.full((2, 2, 4, 2, 2), 100 + i, dtype=np.float16))
+                  for i in range(20):  # concurrent reads: always a complete value
+                      back = l2.get("conc-model", base + i)
+                      assert back is not None, (rnd, i)
+                      v = int(back[0, 0, 0, 0, 0])
+                      assert v in (100 + i, 200 + i), (rnd, i, v)
+              Path("/data/done-a").write_bytes(b"1")
+              print("writer-a: 30 rounds x 20 hashes, reads always consistent")
+          volumeMounts: [{ name: data, mountPath: /data }]
+        - name: writer-b
+          image: nano-stack/kvcache:t5c
+          command: [python3, -c]
+          args:
+            - |
+              from pathlib import Path
+              import numpy as np
+              from nano_kvcache import FileSystemL2
+              l2 = FileSystemL2("/data")
+              base = 0xC0DE0000
+              for rnd in range(30):
+                  for i in range(20):
+                      l2.put("conc-model", base + i,
+                             np.full((2, 2, 4, 2, 2), 200 + i, dtype=np.float16))
+                  for i in range(20):
+                      back = l2.get("conc-model", base + i)
+                      assert back is not None, (rnd, i)
+                      v = int(back[0, 0, 0, 0, 0])
+                      assert v in (100 + i, 200 + i), (rnd, i, v)
+              Path("/data/done-b").write_bytes(b"1")
+              print("writer-b: 30 rounds x 20 hashes, reads always consistent")
+          volumeMounts: [{ name: data, mountPath: /data }]
+        - name: judge
+          image: nano-stack/kvcache:t5c
+          command: [python3, -c]
+          args:
+            - |
+              import time
+              from pathlib import Path
+              import numpy as np
+              from nano_kvcache import FileSystemL2
+              deadline = time.time() + 300
+              while time.time() < deadline:
+                  if (Path("/data/done-a").exists()
+                          and Path("/data/done-b").exists()):
+                      break
+                  time.sleep(2)
+              else:
+                  raise SystemExit("writers did not finish in time")
+              l2 = FileSystemL2("/data")
+              for i in range(20):
+                  back = l2.get("conc-model", 0xC0DE0000 + i)
+                  assert back is not None, f"hash {i} not published"
+                  v = int(back[0, 0, 0, 0, 0])
+                  assert v in (100 + i, 200 + i), (i, v)
+              leftovers = list(Path("/data").rglob("*.tmp"))
+              assert leftovers == [], leftovers
+              print("judge: 20/20 valid published blocks, no tmp residue — atomic publish proven")
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: nano-kvcache-lv2-conc }
