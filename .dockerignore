@@ -1,8 +1,12 @@
 # 构建上下文裁剪：venv / 运行产物 / 缓存不进镜像（COPY nano-model、COPY nano-deepspeed 均受约束）
+# 计量（2026-10-24，stack 根上下文）：未裁剪 2.059GB → 仅排 wheels 1.447GB → 再排 .cache 13.9MB
 **/.venv
 **/__pycache__
 **/*.pyc
 nano-deepspeed/runs/
+# 宿主 LV1 挂载点与 L1 轮子预取目录：运行时/构建时才挂载或消费，绝不进 L2 上下文
+.cache/
+docker/wheels/
 **/.git
 repos/
 impl-record/
