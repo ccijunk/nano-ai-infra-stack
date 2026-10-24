@@ -154,7 +154,7 @@ class SWACSAAttention(AttentionLayer):
             scores = torch.einsum("btd,bnd->btn", qf, k_cmp.reshape(B, nb, -1)) * self.i_scale
             valid = block_end.unsqueeze(1) <= positions.unsqueeze(2)  # [B,T,Nb] 块级因果
             scores = scores.masked_fill(~valid, float("-inf"))
-            pool_idx = scores.argsort(dim=-1, descending=True)[:, :, : min(self.pool_size, nb)]
+            pool_idx = scores.argsort(dim=-1, descending=True, stable=True)[:, :, : min(self.pool_size, nb)]  # stable：-inf 平票/截断边界确定性（issue #7①）
             topk_idx = pool_idx[:, :, : min(self.topk, pool_idx.shape[-1])]
             topk_valid = scores.gather(-1, topk_idx) > float("-inf")
             if self.pool is not None:  # layer-1 职责：填充跨层共享对象
@@ -170,7 +170,7 @@ class SWACSAAttention(AttentionLayer):
             kp = self._gather_cmp(k_cmp.reshape(B, nb, -1), pool_idx, pool_n, T)
             s2 = torch.einsum("btd,btpd->btp", qf, kp.reshape(B, T, pool_n, -1)) * self.i_scale
             s2 = s2.masked_fill(~pool_valid, float("-inf"))
-            topk_cols = s2.argsort(dim=-1, descending=True)[:, :, : min(self.topk, pool_n)]
+            topk_cols = s2.argsort(dim=-1, descending=True, stable=True)[:, :, : min(self.topk, pool_n)]
             topk_valid = s2.gather(-1, topk_cols) > float("-inf")
             topk_idx = pool_idx.gather(-1, topk_cols)  # 池列下标 → 块索引（对外语义 = 块索引）
             self._dbg["scoring_width"] = pool_n
@@ -264,7 +264,7 @@ class SWACSAAttention(AttentionLayer):
             qf = self._iq(positions, hidden_states)  # [B,1,KV*Dh]
             scores = torch.einsum("btd,bnd->btn", qf, k_cmp.reshape(B, nb, -1)) * self.i_scale
             scores = scores.masked_fill(~(end.view(1, 1, nb) <= positions.view(B, 1, 1)), float("-inf"))
-            topk_idx = scores.argsort(dim=-1, descending=True)[:, :, : min(self.topk, nb)]
+            topk_idx = scores.argsort(dim=-1, descending=True, stable=True)[:, :, : min(self.topk, nb)]
             topk_valid = scores.gather(-1, topk_idx) > float("-inf")
             k_sel = self._gather_cmp(k_cmp.reshape(B, nb, -1), topk_idx, topk_idx.shape[-1], 1)
             v_sel = self._gather_cmp(v_cmp.reshape(B, nb, -1), topk_idx, topk_idx.shape[-1], 1)

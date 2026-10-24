@@ -27,7 +27,8 @@ def flash_mha(
     scale 必传（GQA=1/√head_dim，MLA=1/√(nope+pe)——两变体各自持有，内核不做假设）。
     n_kv < n_q 时块内 repeat_interleave（GQA；MLA materialize 后本就等头数）。
     q_offset：query 全局起始位（前缀缓存场景 S = q_offset + Tq，可见性 k_global ≤ q_offset + i）。
-    m_safe：全遮行 exp(-inf − (-inf)) = nan，m=-inf 时按 0 处理；因果下每行必有可见 key，终态 l > 0。
+    m_safe：全遮行 exp(-inf − (-inf)) = nan，m=-inf 时按 0 处理。因果 + q_offset ≥ 0 下每行至少
+    可见 key 0（终态 l > 0）；S=0 时空 KV l=0 ⟺ acc=0，safe_l 守卫归 0 而非 NaN（issue #7①）。
     """
     B, H, Tq, _ = q.shape
     S = k.shape[2]
@@ -55,4 +56,7 @@ def flash_mha(
         l = l * alpha + p.sum(dim=-1)
         acc = acc * alpha.unsqueeze(-1) + p @ vb
         m = m_new
-    return acc / l.unsqueeze(-1)
+    # l=0 ⟺ acc=0（空 KV/全遮：p≡0，重缩放链路恒 0；p ≤ 1 故 l 上溢需 >65504 可见 key，fp16 也不可达）
+    # → 单 where 足够：0/0 归 0 而非 NaN（issue #7①）
+    safe_l = torch.where(l > 0, l, torch.ones_like(l))
+    return acc / safe_l.unsqueeze(-1)

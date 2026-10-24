@@ -90,6 +90,13 @@ class MLAAttention(AttentionLayer):
             c_all = torch.cat([kv_c_cache, c_kv], dim=1)
             kp_all = torch.cat([k_pe_cache, k_pe], dim=1)
             s_prev = kv_c_cache.shape[1]
+            # append-only 前提断言（issue #7①）：下方 mask 行推导 = s_prev+i，RoPE 用真实 positions——
+            # 两者不一致时可见性静默错误，快速失败优于静默错（prefill 无 cache：mask 同源 arange，无需检查）
+            contig = torch.arange(s_prev, s_prev + T, device=positions.device)
+            if not torch.equal(positions, contig.unsqueeze(0).expand(B, T)):
+                raise ValueError(
+                    f"MLA append 前提：positions 须连续（positions[b,i] == s_prev+i，s_prev={s_prev}）"
+                )
         S = s_prev + T
 
         # 显式 causal mask（q_len=S_q 可 ≠ kv_len=S：query i 只见全局位 ≤ s_prev+i 的 key）

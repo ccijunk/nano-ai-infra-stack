@@ -113,7 +113,8 @@ class KDAAttention(AttentionLayer):
         q = F.normalize(self.q_proj(hidden_states).view(B, T, H, dk), dim=-1)
         v = self.v_proj(hidden_states).view(B, T, H, dk)
         z = self.gate_down(F.silu(self.gate_up(hidden_states))).view(B, T, H, dk)
-        alpha = (self.g_min * torch.sigmoid(self.A.exp() * z)).exp()    # 有界衰减：g∈(g_min,0)→α∈(e^g_min,1)
+        a_sharp = self.A.exp().clamp(max=80.0)  # e^A 上溢 → inf·0=NaN 且 α 塌缩；e^80 已使 sigmoid 饱和，clamp 零语义影响（issue #7①）
+        alpha = (self.g_min * torch.sigmoid(a_sharp * z)).exp()    # 有界衰减：g∈(g_min,0)→α∈(e^g_min,1)
         beta = torch.sigmoid(self.beta_proj(hidden_states)).unsqueeze(-1)   # [B,T,H,1]
         ogate = torch.sigmoid(self.gate_proj(hidden_states)).view(B, T, H, dk)
 

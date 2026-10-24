@@ -47,7 +47,7 @@ class MoEFFN(FFNLayer):
         w, ids = probs.topk(self.top_k, dim=-1)             # [N,k] 直接取值，选中集合不重归一化
         counts = torch.bincount(ids.reshape(-1), minlength=self.n_experts)
         f_e = counts.float() / (N * self.top_k)
-        self.last_aux_loss = self.n_experts * (f_e * probs.mean(0)).sum()
+        self.last_aux_loss = (self.n_experts * (f_e * probs.mean(0)).sum()).detach()  # 仅观察暴露：detach 防挂住 probs 活图（T2c 训练消费时取活图值，issue #7①）
         self.last_route_counts = counts
         return w, ids, counts
 
@@ -74,8 +74,8 @@ class MoEFFN(FFNLayer):
 
         ys = torch.empty_like(xs)
         start = 0
-        for e in range(self.n_experts):                     # ③ 每专家一次（w13 单 GEMM + silu(g)·u 融合激活）
-            n_e = counts[e].item()
+        counts_l = counts.tolist()                          # 一次 host sync（逐专家 .item() = E 次 GPU sync，issue #7①）
+        for e, n_e in enumerate(counts_l):                  # ③ 每专家一次（w13 单 GEMM + silu(g)·u 融合激活）
             if n_e:
                 h = F.linear(xs[start:start + n_e], self.w13[e])          # [n_e,2I] gate|up 融合单 GEMM
                 g, u = h.chunk(2, dim=-1)

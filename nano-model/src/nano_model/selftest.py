@@ -1068,6 +1068,48 @@ def f4_memory_demo(device: str) -> None:
           "（不作断言；峰值张量 = [B,H,T,C]，块上限 C=64 常量即「不 materialize」的代码级证据）")
 
 
+def f5_flash_q_offset(device: str) -> None:
+    """issue #7① 回归：q_offset 位移因果 + 超界行 + S=0 空 KV（0/0 归 0 而非 NaN）。"""
+    torch.manual_seed(53)
+    B, H, Dh = 2, 4, 16
+    scale = Dh ** -0.5
+
+    def ref(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, off: int) -> torch.Tensor:
+        """手工全量 softmax 参考（非 flash 路径，防同源循环论证）：mask k_global > off+i → -inf。"""
+        Tq, S = q.shape[2], k.shape[2]
+        s = q @ k.transpose(-2, -1) * scale                       # [B,H,Tq,S]
+        kpos = torch.arange(S, device=q.device)
+        qpos = off + torch.arange(Tq, device=q.device)
+        s = s.masked_fill(kpos.unsqueeze(0) > qpos.unsqueeze(1), float("-inf"))
+        return torch.softmax(s, dim=-1) @ v
+
+    ok, detail = True, []
+    # ① 位移因果：S=20 前缀缓存 + Tq=5 续写（q_offset=15，MLA flash decode 同构），行级部分遮蔽
+    q = torch.randn(B, H, 5, Dh, device=device)
+    k = torch.randn(B, H, 20, Dh, device=device)
+    v = torch.randn(B, H, 20, Dh, device=device)
+    f = flash_mha(q, k, v, scale=scale, is_causal=True, q_offset=15)
+    r = ref(q, k, v, 15)
+    ok = ok and torch.allclose(f, r, atol=1e-5)
+    detail.append(f"q_offset=15 max|d|={(f - r).abs().max():.2e}")
+    # ② 超界行：S=3 < Tq=5，尾行 qpos 越过全部 key（全可见），不得出现 NaN
+    q3 = torch.randn(B, H, 5, Dh, device=device)
+    k3 = torch.randn(B, H, 3, Dh, device=device)
+    v3 = torch.randn(B, H, 3, Dh, device=device)
+    f3 = flash_mha(q3, k3, v3, scale=scale, is_causal=True)
+    r3 = ref(q3, k3, v3, 0)
+    ok = ok and torch.isfinite(f3).all() and torch.allclose(f3, r3, atol=1e-5)
+    detail.append("S=3<Tq=5 尾行 finite")
+    # ③ S=0：空 KV → l=0 且 acc=0，safe_l 守卫后归 0 而非 NaN（0/0 回归）
+    q0 = torch.randn(B, H, 2, Dh, device=device)
+    k0 = torch.randn(B, H, 0, Dh, device=device)
+    v0 = torch.randn(B, H, 0, Dh, device=device)
+    f0 = flash_mha(q0, k0, v0, scale=scale, is_causal=True)
+    ok = ok and torch.isfinite(f0).all() and torch.equal(f0, torch.zeros_like(f0))
+    detail.append("S=0 → 0")
+    _check("F5 flash q_offset + degenerate rows", ok, "，".join(detail))
+
+
 def main() -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"selftest device={device}")
@@ -1118,7 +1160,8 @@ def main() -> None:
     f2_mla_flash_equals_materialize(device)
     f3_closeout_semantics(device)
     f4_memory_demo(device)
-    print(f"\nall {len(_PASS)} checks passed (V1-V12 + M1-M7 + S1-S8 + K1-K9 + E1-E6 + F1-F3)")
+    f5_flash_q_offset(device)
+    print(f"\nall {len(_PASS)} checks passed (V1-V12 + M1-M7 + S1-S8 + K1-K9 + E1-E6 + F1-F5)")
 
 
 if __name__ == "__main__":
