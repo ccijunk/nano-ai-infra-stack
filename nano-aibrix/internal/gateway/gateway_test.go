@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -178,22 +177,16 @@ func assertRouted(t *testing.T, ts *httptest.Server, family string, want map[str
 			filtered[pod] = v
 		}
 	}
+	// Exact per-pod mapping, not sorted values: a value-sorted comparison lets
+	// a permuted distribution pass ({2,1} ≍ {1,2}) and hides which pod the
+	// strategy actually picked (issue #7).
 	got := routedCounts(t, ts, family)
-	var gotSorted, wantSorted []float64
-	for _, v := range got {
-		gotSorted = append(gotSorted, v)
+	if len(got) != len(filtered) {
+		t.Fatalf("%s = %v, want %v", family, got, filtered)
 	}
-	for _, v := range filtered {
-		wantSorted = append(wantSorted, v)
-	}
-	sort.Float64s(gotSorted)
-	sort.Float64s(wantSorted)
-	if len(gotSorted) != len(wantSorted) {
-		t.Fatalf("%s = %v, want %v", family, got, want)
-	}
-	for i := range wantSorted {
-		if gotSorted[i] != wantSorted[i] {
-			t.Fatalf("%s = %v, want %v", family, got, want)
+	for pod, v := range filtered {
+		if got[pod] != v {
+			t.Fatalf("%s[%s] = %v, want %v (full map %v)", family, pod, got[pod], v, got)
 		}
 	}
 }
@@ -418,12 +411,18 @@ func TestNoUpstreamCounter(t *testing.T) {
 	}
 	var e struct {
 		Error struct {
-			Code string `json:"code"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(b, &e)
 	if e.Error.Code != "gateway_unreachable" {
 		t.Fatalf("code = %q, want gateway_unreachable", e.Error.Code)
+	}
+	// issue #7: the empty-pool path must not borrow the all-attempts-failed
+	// message ("All 0 engine(s) unreachable") — no attempt ever happened.
+	if e.Error.Message != "No ready engine available." {
+		t.Fatalf("message = %q, want the no-ready-pod wording", e.Error.Message)
 	}
 
 	snap := metrics.Parse(string(routedCountsRaw(t, gw)))

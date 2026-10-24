@@ -235,18 +235,6 @@ func isPodReady(pod *corev1.Pod) bool {
 	return false
 }
 
-func podName(obj any) (string, bool) {
-	switch o := obj.(type) {
-	case *corev1.Pod:
-		return o.Name, true
-	case cache.DeletedFinalStateUnknown:
-		if pod, ok := o.Obj.(*corev1.Pod); ok {
-			return pod.Name, true
-		}
-	}
-	return "", false
-}
-
 // deletedPod extracts (name, addr) from a delete event for eviction observers.
 // The address uses the IP snapshot only — deliberately NOT podAddr's
 // readiness gate: a pod that served traffic and went unready before deletion

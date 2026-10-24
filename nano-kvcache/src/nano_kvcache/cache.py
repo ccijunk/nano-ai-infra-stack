@@ -7,6 +7,10 @@ Shape-compatible with nano-vllm KVOffloadTier (structural subtyping — this
 package never imports nano-vllm). Boundary seam: numpy arrays pass through;
 torch tensors are copied to CPU (bf16 via the C6 §3 uint16 bit-pattern
 container) when torch is present in the host process.
+
+Single-threaded by contract (issue #7): no internal locking — the instance is
+owned by one engine event-loop thread; concurrent callers must synchronize
+externally (counters and the L1 OrderedDict are not safe under mutation races).
 """
 
 from __future__ import annotations
@@ -55,18 +59,23 @@ class TwoTierCache:
         self.hits_l2 = 0
         self.misses = 0
         self.puts = 0
-        self.bytes_stored = 0
+        # cumulative L1 write volume (re-putting a key counts again — it is a
+        # write, not a footprint; live footprint is l1.bytes_used()). Blocks
+        # L1 rejected (oversized) are not bookkept here (issue #7).
+        self.bytes_written = 0
 
     def put(self, block_hashes: list[int], blocks: list[Any]) -> None:
         for h, block in zip(block_hashes, blocks):
             arr = _to_numpy(block)
             if arr is None:
                 continue  # unsupported payload: skip, keep the batch going
-            self._l1.put(h, arr)
+            l1_stored = self._l1.put(h, arr)
             if self._l2 is not None:
                 self._l2.put(self._model_id, h, arr)
+            if not l1_stored:
+                continue  # oversized: L1 rejected — not a put (L2 still got the write)
             self.puts += 1
-            self.bytes_stored += int(arr.nbytes)
+            self.bytes_written += int(arr.nbytes)
 
     def get(self, block_hashes: list[int]) -> list[Any | None]:
         out: list[Any | None] = []
@@ -97,5 +106,5 @@ class TwoTierCache:
             "misses": self.misses,
             "puts": self.puts,
             "evictions": self._l1.evictions,
-            "bytes_stored": self.bytes_stored,
+            "bytes_written": self.bytes_written,
         }

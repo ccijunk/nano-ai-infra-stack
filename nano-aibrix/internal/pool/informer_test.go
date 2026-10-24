@@ -6,6 +6,7 @@ package pool
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -170,18 +171,62 @@ func TestInformerScrapeUpdatesAndBacksOff(t *testing.T) {
 	}
 }
 
-// deleted pods lose their scrape state (handler prune).
-func TestInformerForgetPrunesState(t *testing.T) {
-	p := newScrapeTestInformer()
-	p.state["gone"] = &podMetricState{vals: map[string]float64{}}
-	if _, ok := podName(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "gone"}}); !ok {
-		t.Fatal("podName lost a plain pod")
+// refreshLoop end-to-end (first coverage, issue #7): a fully wired informer
+// (fake watch cache + real httptest engine at 127.0.0.1:<port>) must surface
+// scraped metrics in Pods() without any direct scrape() call — the loop is the
+// only writer of scrape state (platform/008 B ruling ②).
+func TestInformerRefreshLoopScrapesPods(t *testing.T) {
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		fmt.Fprint(w, "# TYPE nano_queue_depth gauge\nnano_queue_depth{engine=\"m\"} 7\n")
+	}))
+	defer engine.Close()
+	port := engine.Listener.Addr().(*net.TCPAddr).Port
+
+	cs := fake.NewSimpleClientset(readyPod("engine-a", "nano-model", "127.0.0.1", corev1.PodRunning))
+	prov, err := NewInformerFor(context.Background(), cs, InformerOptions{Model: "nano-model", Port: port})
+	if err != nil {
+		t.Fatal(err)
 	}
-	name, _ := podName(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "gone"}})
-	p.mu.Lock()
-	delete(p.state, name)
-	p.mu.Unlock()
-	if _, exists := p.state["gone"]; exists {
-		t.Fatal("state not pruned")
+	pollUntil(t, func() bool {
+		pods := prov.Pods()
+		return len(pods) == 1 && pods[0].Metrics[strategy.QueueDepthMetric] == 7
+	})
+}
+
+// Deleting the pod through the fake watch drives the REAL DeleteFunc handler:
+// scrape state is pruned and the issue-#2 eviction hook fires with the IP
+// snapshot. (The original version of this test deleted the state map by hand —
+// it certified itself without ever invoking the handler, issue #7.)
+func TestInformerDeleteFuncPrunesStateAndFiresHook(t *testing.T) {
+	cs := fake.NewSimpleClientset(readyPod("engine-a", "nano-model", "10.0.0.1", corev1.PodRunning))
+	prov, err := NewInformerFor(context.Background(), cs, InformerOptions{Model: "nano-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := make(chan [2]string, 1)
+	prov.OnPodDelete(func(name, addr string) { hook <- [2]string{name, addr} })
+
+	// seed scrape state as a prior successful scrape would have left it
+	prov.mu.Lock()
+	prov.state["engine-a"] = &podMetricState{vals: map[string]float64{strategy.QueueDepthMetric: 3}}
+	prov.mu.Unlock()
+
+	if err := cs.CoreV1().Pods("default").Delete(context.Background(), "engine-a", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pollUntil(t, func() bool {
+		prov.mu.Lock()
+		defer prov.mu.Unlock()
+		_, exists := prov.state["engine-a"]
+		return !exists
+	})
+	select {
+	case got := <-hook:
+		if got[0] != "engine-a" || got[1] != "10.0.0.1:8001" {
+			t.Fatalf("hook = (%q, %q), want (engine-a, 10.0.0.1:8001)", got[0], got[1])
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnPodDelete hook never fired on the DeleteFunc path")
 	}
 }

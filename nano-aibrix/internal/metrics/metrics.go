@@ -14,9 +14,11 @@ import (
 	"strings"
 )
 
-// sample line:  name{label="v",...} value   (labels optional)
+// sample line:  name{label="v",...} value[ timestamp]   (labels optional; the
+// trailing millisecond timestamp of exposition 0.0.4 is accepted and ignored —
+// an integer field, so `m 1 junk` stays a malformed line and is skipped)
 var (
-	sampleRe = regexp.MustCompile(`^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+(\S+)$`)
+	sampleRe = regexp.MustCompile(`^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+(\S+)(?:\s+(-?\d+))?$`)
 	labelRe  = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"`)
 )
 

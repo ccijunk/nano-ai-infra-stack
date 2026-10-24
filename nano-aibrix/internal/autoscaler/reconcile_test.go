@@ -4,7 +4,10 @@
 package autoscaler
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -243,5 +246,102 @@ func TestReconcileDemandProbeErrorNoWrite(t *testing.T) {
 	}
 	if len(sc.wrote) != 0 {
 		t.Fatalf("writes = %v, want none on probe error", sc.wrote)
+	}
+}
+
+// ---- Run: the daemon shell (first coverage, issue #7) --------------------
+//
+// Run's goroutine touches the fakes concurrently with the test's polling, so
+// these use an atomic scaler instead of fakeScaler (race-free by construction).
+
+type runScaler struct {
+	cur   atomic.Int32
+	wrote atomic.Int32
+	first atomic.Int32 // first written value (later ticks may write more)
+}
+
+func (s *runScaler) Replicas() (int32, error) { return s.cur.Load(), nil }
+func (s *runScaler) Write(n int32) error {
+	if s.wrote.CompareAndSwap(0, 1) {
+		s.first.Store(n)
+	}
+	s.cur.Store(n)
+	return nil
+}
+
+// ticker path: Run reconciles per interval, writes scale decisions and logs
+// them — the behavior cmd/autoscaler relies on. Asserts on the FIRST write:
+// the loop keeps ticking while the test observes, so only the first decision
+// is deterministic.
+func TestReconcilerRunTicksAndLogs(t *testing.T) {
+	src := &fakeSource{snap: MetricsSnapshot{QueueDepth: 6}} // ceil(1 * 6 / 2) = 3 from zero
+	sc := &runScaler{}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+
+	logs := make(chan string, 1) // drop-on-full: logf must never block Run
+	logf := func(format string, args ...any) {
+		select {
+		case logs <- fmt.Sprintf(format, args...):
+		default:
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Run(ctx, 5*time.Millisecond, logf)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for sc.wrote.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("Run never wrote a scale decision")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if first := sc.first.Load(); first != 3 {
+		t.Fatalf("first write = %d, want 3 (scale_up from zero)", first)
+	}
+	select {
+	case <-logs:
+	case <-time.After(2 * time.Second):
+		t.Fatal("scale write must be logged")
+	}
+}
+
+// wake path: an informer event triggers a sync ahead of the (never-firing)
+// ticker — the controller requeue semantics cmd wiring depends on.
+func TestReconcilerRunWakeTriggersSync(t *testing.T) {
+	src := &fakeSource{snap: MetricsSnapshot{QueueDepth: 6}}
+	sc := &runScaler{}
+	r := NewReconciler(testPolicy, time.Hour, src, sc) // ticker never fires in-test
+	wake := make(chan struct{})
+	r.Wake = wake
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.Run(ctx, time.Hour, func(string, ...any) {})
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	wake <- struct{}{}
+	deadline := time.Now().Add(2 * time.Second)
+	for sc.wrote.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("wake did not trigger a sync")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if first := sc.first.Load(); first != 3 {
+		t.Fatalf("first write = %d, want 3 (scale_up on the wake-triggered round)", first)
 	}
 }

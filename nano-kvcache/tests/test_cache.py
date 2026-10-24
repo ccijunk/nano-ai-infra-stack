@@ -34,7 +34,30 @@ def test_v5_capacity_and_stats_fields(tmp_path):
     assert cache.capacity_bytes() == 4096
     cache.put([1, 2], [np.ones(2, dtype=np.float32), np.ones(2, dtype=np.float32)])
     s = cache.stats()
-    assert s["puts"] == 2 and s["bytes_stored"] == 2 * 8 and s["misses"] == 0
+    assert s["puts"] == 2 and s["bytes_written"] == 2 * 8 and s["misses"] == 0
+
+
+# issue #7: a block too big for the whole L1 is rejected — it must not be
+# bookkept as a put; the L2 write-through still lands it (retrievable).
+def test_put_oversized_block_not_counted_but_reaches_l2(tmp_path):
+    cache = make(tmp_path, cap_bytes=8)  # any f32 block over 8 bytes is rejected
+    arr = np.ones(4, dtype=np.float32)  # 16 bytes
+    cache.put([77], [arr])
+    s = cache.stats()
+    assert s["puts"] == 0 and s["bytes_written"] == 0
+    assert np.array_equal(cache.get([77])[0], arr)  # L2 still holds it
+
+
+# issue #7: bytes are cumulative WRITE volume — re-putting the same key counts
+# again (it is a write), while the live footprint stays one block.
+def test_repeat_put_accumulates_write_volume_not_footprint(tmp_path):
+    cache = make(tmp_path, cap_bytes=4096)
+    arr = np.ones(2, dtype=np.float32)
+    cache.put([5], [arr])
+    cache.put([5], [arr])
+    s = cache.stats()
+    assert s["puts"] == 2 and s["bytes_written"] == 2 * arr.nbytes
+    assert cache._l1.bytes_used() == arr.nbytes
 
 
 def test_put_accepts_torch_like_rejects_bytes(tmp_path):

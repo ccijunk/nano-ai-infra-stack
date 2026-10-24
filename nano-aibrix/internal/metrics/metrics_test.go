@@ -66,6 +66,28 @@ func TestNoLabelSample(t *testing.T) {
 	}
 }
 
+// exposition 0.0.4 allows a trailing millisecond timestamp — legal lines must
+// not be skipped (issue #7); a non-integer trailing field stays malformed.
+func TestParseTimestampedLines(t *testing.T) {
+	snap := Parse("ts_metric 5 1750000000000\n" +
+		"ts_metric{engine=\"e1\"} 7 1750000000000\n" +
+		"ts_metric_neg 1 -1234\n" +
+		"ts_broken 1 notanumber\n" +
+		"ts_broken 1 1234 5678\n")
+	if v, ok := ValueFor(snap, "ts_metric", nil); !ok || v != 5 {
+		t.Fatalf("timestamped plain sample = (%v, %v), want (5, true)", v, ok)
+	}
+	if v, ok := ValueFor(snap, "ts_metric", map[string]string{"engine": "e1"}); !ok || v != 7 {
+		t.Fatalf("timestamped labeled sample = (%v, %v), want (7, true)", v, ok)
+	}
+	if v, ok := ValueFor(snap, "ts_metric_neg", nil); !ok || v != 1 {
+		t.Fatalf("negative timestamp = (%v, %v), want (1, true)", v, ok)
+	}
+	if _, ok := snap["ts_broken"]; ok {
+		t.Fatal("non-integer trailing field must keep the line malformed")
+	}
+}
+
 func TestValueForLabelMatching(t *testing.T) {
 	text := "m{engine=\"e1\",status=\"ok\"} 1\nm{engine=\"e1\",status=\"error\"} 2\nm{engine=\"e2\"} 3\n"
 	snap := Parse(text)

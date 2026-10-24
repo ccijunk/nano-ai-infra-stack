@@ -1,6 +1,10 @@
 """L1: process-local LRU tier (aibrix l1/eviction_policy/lru.py isomorph).
 
 Capacity is byte-based; hit refresh recency (OrderedDict move_to_end).
+
+Single-threaded by contract (issue #7): no internal locking — the OrderedDict
+and byte counter are not safe under concurrent mutation; the owner (engine
+event-loop thread) must synchronize externally if it ever shares an instance.
 """
 
 from __future__ import annotations

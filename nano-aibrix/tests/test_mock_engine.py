@@ -2,6 +2,8 @@
 
 import http.client
 import json
+import re
+import socket
 import threading
 
 from nano_aibrix.mock_engine import MockEngine, ThreadingHTTPServer
@@ -9,6 +11,17 @@ from nano_aibrix.mock_engine import MockEngine, ThreadingHTTPServer
 
 def make_engine(**kw) -> MockEngine:
     return MockEngine(model="nano-model", engine_name="mock-a", **kw)
+
+
+def _serve(engine: MockEngine) -> tuple[ThreadingHTTPServer, int]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler_for(engine))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, server.server_address[1]
+
+
+def _stop(server: ThreadingHTTPServer) -> None:
+    server.shutdown()
+    server.server_close()
 
 
 # V5a: happy path + envelope + usage self-consistency
@@ -134,3 +147,180 @@ def _handler_for(engine: MockEngine):
     from nano_aibrix.mock_engine import _build_handler
 
     return _build_handler(engine)
+
+
+# ---- V5e–V5h — issue #7 additions ---------------------------------------
+
+# Strict exposition-0.0.4 grammar walk (stdlib mirror of what prometheus_client
+# would enforce; the base image has no prometheus_client — platform/018).
+_NAME_RE = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*$")
+_LABEL_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)="((?:[^"\\]|\\.)*)"')
+
+
+def _walk_exposition(text: str) -> list[tuple[str, dict, float]]:
+    out = []
+    for line in text.splitlines():
+        if not line:
+            continue
+        if line.startswith("#"):
+            head, rest = line[:7], line[7:]
+            if head in ("# HELP ", "# TYPE "):
+                name, _, doc = rest.partition(" ")
+                assert _NAME_RE.match(name) and doc, f"bad comment: {line!r}"
+            else:
+                raise AssertionError(f"stray comment: {line!r}")
+            continue
+        m = re.match(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(\{(.*)\})? (\S+)$", line)
+        assert m, f"not a sample line: {line!r}"
+        name, _, labelsrc, value = m.groups()
+        out.append((name, dict(_LABEL_RE.findall(labelsrc or "")), float(value)))
+    return out
+
+
+# ThreadingHTTPServer under real concurrency: 8 overlapping requests must leave
+# every counter exactly right (no lost updates) and inflight observable > 1.
+def test_v5e_concurrent_requests_counter_integrity():
+    e = make_engine(base_latency=0.15)
+    server, port = _serve(e)
+    peak = 0
+    stop = threading.Event()
+
+    def watch_inflight():
+        nonlocal peak
+        while not stop.is_set():
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/metrics")
+            text = conn.getresponse().read().decode()
+            conn.close()
+            for line in text.splitlines():
+                if line.startswith("nano_queue_depth{"):
+                    peak = max(peak, int(float(line.rsplit(" ", 1)[1])))
+
+    watcher = threading.Thread(target=watch_inflight, daemon=True)
+    watcher.start()
+
+    statuses, lock = [], threading.Lock()
+
+    def worker():
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        payload = json.dumps({"model": "nano-model", "prompt": "hi"})
+        conn.request("POST", "/v1/completions", body=payload,
+                     headers={"Content-Type": "application/json"})
+        status = conn.getresponse().status
+        with lock:
+            statuses.append(status)
+        conn.close()
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    stop.set()
+    watcher.join(timeout=5)
+    _stop(server)
+
+    assert statuses == [200] * 8
+    assert peak >= 2, f"requests never overlapped (peak nano_queue_depth={peak})"
+    # counter integrity: exact post-conditions, not just family presence
+    text = e.metrics_text()
+    assert 'nano_request_total{engine="mock-a",model="nano-model",status="ok"} 8' in text
+    assert 'nano_request_prompt_tokens{engine="mock-a",model="nano-model"} 16' in text
+    assert 'nano_ttft_seconds_count{engine="mock-a",model="nano-model"} 8' in text
+    assert 'nano_queue_depth{engine="mock-a",model="nano-model"} 0' in text
+
+
+# /metrics format-level contract: wire Content-Type + machine-parseable
+# exposition (histogram invariants: le="+Inf" == count, sum/count present).
+def test_v5f_metrics_format_level_contract():
+    e = make_engine()
+    e.handle_completions({"model": "nano-model", "prompt": "abc"})
+    server, port = _serve(e)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/metrics")
+        resp = conn.getresponse()
+        assert resp.getheader("Content-Type") == "text/plain; version=0.0.4; charset=utf-8"
+        text = resp.read().decode()
+        conn.close()
+    finally:
+        _stop(server)
+
+    samples = _walk_exposition(text)
+    by_name = {}
+    for name, _labels, value in samples:
+        by_name.setdefault(name, []).append(value)
+    for hist in ("nano_ttft_seconds", "nano_tpot_seconds"):
+        counts = by_name[f"{hist}_count"]
+        assert len(counts) == 1
+        inf_bucket = [
+            v for name, labels, v in samples
+            if name == f"{hist}_bucket" and labels.get("le") == "+Inf"
+        ]
+        assert inf_bucket == counts, f"{hist}: +Inf bucket must equal count"
+        assert len(by_name[f"{hist}_sum"]) == 1
+        buckets = [v for name, _l, v in samples if name == f"{hist}_bucket"]
+        assert buckets == sorted(buckets), f"{hist}: cumulative buckets must not decrease"
+
+
+# json.loads accepts a bare NaN literal; it is the temperature range check that
+# rejects it (0.0 <= nan <= 2.0 is False) — pin that accidental defense as the
+# regression (issue #7).
+def test_v5f_json_nan_temperature_regression():
+    e = make_engine()
+    server, port = _serve(e)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("POST", "/v1/completions",
+                     body='{"model":"nano-model","prompt":"x","temperature":NaN}',
+                     headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        payload = json.loads(resp.read())
+        assert resp.status == 400
+        assert payload["error"]["param"] == "temperature"
+        conn.close()
+    finally:
+        _stop(server)
+
+
+# unknown paths answer the C2 error envelope with 404, both methods.
+def test_v5g_unknown_paths_404():
+    e = make_engine()
+    server, port = _serve(e)
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/nope")
+        resp = conn.getresponse()
+        body = json.loads(resp.read())
+        assert resp.status == 404 and body["error"]["type"] == "invalid_request_error"
+        assert "Unknown path" in body["error"]["message"]
+        conn.request("POST", "/nope", body="{}", headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        assert resp.status == 404
+        conn.close()
+    finally:
+        _stop(server)
+
+
+# a malformed Content-Length answers 400 and the worker keeps serving — the
+# old behavior let int() raise ValueError out of the handler and drop the
+# connection (issue #7).
+def test_v5h_invalid_content_length_400():
+    e = make_engine()
+    server, port = _serve(e)
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            s.sendall(b"POST /v1/completions HTTP/1.1\r\nHost: t\r\nContent-Length: abc\r\n\r\n")
+            data = s.recv(65536)
+        status_line = data.split(b"\r\n", 1)[0]
+        assert b" 400 " in status_line, status_line
+        assert b"invalid_request_error" in data
+        # the worker survived: a valid request still succeeds afterwards
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        payload = json.dumps({"model": "nano-model", "prompt": "hi"})
+        conn.request("POST", "/v1/completions", body=payload,
+                     headers={"Content-Type": "application/json"})
+        assert conn.getresponse().status == 200
+        conn.close()
+    finally:
+        _stop(server)

@@ -70,7 +70,11 @@ func TestPromSourceEmptyAndNaN(t *testing.T) {
 		t.Fatalf("snapshot = %+v, want zeros", snap)
 	}
 
-	ts2, _ := newPromStub(t, `[{},{"value":[1750000000,"NaN"]}]`) // NaN sample
+	// NaN reads as 0 too — a broken series is a gap. The broken sample must be
+	// the FIRST vector element (query() reads vec[0]): an empty leading sample
+	// `{"},{"value":...,"NaN"}]` returns 0 before the NaN gate is ever reached
+	// and proves nothing (issue #7).
+	ts2, _ := newPromStub(t, `[{"metric":{"model":"nano-model"},"value":[1750000000,"NaN"]}]`)
 	src2, err := NewPromSource(ts2.URL, "nano-model")
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +85,20 @@ func TestPromSourceEmptyAndNaN(t *testing.T) {
 	}
 	if snap2.QueueDepth != 0 {
 		t.Fatalf("NaN snapshot = %+v, want zeros", snap2)
+	}
+
+	// +Inf takes the same gate (IsNaN || IsInf).
+	ts3, _ := newPromStub(t, `[{"metric":{"model":"nano-model"},"value":[1750000000,"+Inf"]}]`)
+	src3, err := NewPromSource(ts3.URL, "nano-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap3, err := src3.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap3.KVUtilization != 0 {
+		t.Fatalf("+Inf snapshot = %+v, want zeros", snap3)
 	}
 }
 

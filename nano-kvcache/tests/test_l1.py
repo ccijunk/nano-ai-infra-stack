@@ -48,6 +48,24 @@ def test_v2_oversized_block_rejected():
     assert l1.get(9) is None
 
 
+# issue #7: re-put of a live key with a DIFFERENT size — the replace path must
+# resize the byte accounting (grow in place without eviction; shrink frees room).
+def test_same_key_reput_with_new_size_resizes_accounting():
+    l1 = LRUL1(capacity_bytes=4 * blk().nbytes)  # 96 bytes
+    l1.put(1, blk())  # 24
+    l1.put(2, blk())  # 24 → used 48
+    bigger = np.ones((4, 4), dtype=np.float32)  # 64
+    assert l1.put(2, bigger)  # 48 - 24 + 64 = 88 ≤ 96 → in place, no eviction
+    assert l1.get(2) is bigger
+    assert l1.bytes_used() == blk().nbytes + bigger.nbytes
+    assert l1.evictions == 0
+    smaller = np.ones((1, 2), dtype=np.float32)  # 8
+    assert l1.put(2, smaller)  # 24 + 8 = 32
+    assert l1.get(2) is smaller
+    assert l1.bytes_used() == blk().nbytes + smaller.nbytes
+    assert l1.evictions == 0
+
+
 def test_invalid_capacity():
     with pytest.raises(ValueError):
         LRUL1(capacity_bytes=0)

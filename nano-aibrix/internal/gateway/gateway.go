@@ -206,6 +206,11 @@ func (s *Server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 		// silent by design) — this counter is the only demand evidence for
 		// the autoscaler's scale-from-zero rule (platform/008 ruling ②).
 		s.noUpstream.Inc()
+		// Distinct message: "All 0 engine(s) unreachable" would describe an
+		// attempt that never happened — the pool was empty, not unreachable
+		// (issue #7).
+		writeError(w, http.StatusBadGateway, "No ready engine available.", "api_error", "", "gateway_unreachable")
+		return
 	}
 	var lastStatus int
 	var lastBody []byte

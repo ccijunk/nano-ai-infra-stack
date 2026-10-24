@@ -90,6 +90,10 @@ class MockEngine:
 
     def handle_completions(self, req: dict) -> tuple[int, dict]:
         """Validate + serve one completion; returns (http_status, body)."""
+        # Contract, fixed by the issue #7 review: overload answers 503 BEFORE
+        # request validation — an overloaded engine rejects at the door without
+        # paying parse/validation cost, so an invalid request under overload
+        # surfaces as 503 engine_overloaded, not 400.
         if self.overload:
             self._bump("error")
             return _error(503, "Engine is overloaded (queue limit reached).", None, "engine_overloaded")
@@ -102,8 +106,6 @@ class MockEngine:
         prompt: str = req["prompt"]
         max_tokens = int(req.get("max_tokens", DEFAULT_MAX_TOKENS))
         temperature = float(req.get("temperature", DEFAULT_TEMPERATURE))
-        req.get("top_p", DEFAULT_TOP_P)
-        req.get("seed")
 
         prompt_tokens = len(prompt)  # char-level tokenizer, per C1
         if prompt_tokens > self.max_position_embeddings:
@@ -280,7 +282,16 @@ def _build_handler(engine: MockEngine) -> type[BaseHTTPRequestHandler]:
             if self.path != "/v1/completions":
                 self._send(404, _error(404, f"Unknown path: {self.path}", None, None)[1])
                 return
-            length = int(self.headers.get("Content-Length", 0))
+            # A malformed Content-Length must answer 400, not kill the worker
+            # (int() used to raise ValueError straight out of the handler and
+            # drop the connection); negative lengths never reach rfile.read.
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                length = -1
+            if length < 0:
+                self._send(400, _error(400, "Request has an invalid Content-Length.", None, None)[1])
+                return
             try:
                 req = json.loads(self.rfile.read(length) or b"null")
             except json.JSONDecodeError:
