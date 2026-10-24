@@ -1,8 +1,8 @@
 # T2b · V9：2-pod torchrun 训练 Job（GPU / time-slicing ×4 / gloo）——分布式交付形态验证
 # 判定：Job Completed + hostPath PV 上有 checkpoint（model/ = C1 导出 + optim_rank{0,1}.pt + meta.json 完整）
 #       + pod 日志 torch.cuda.is_available()=True（T0b 集群：deploy/cluster/device-plugin-*.yml，见 root/008）
-# 镜像：docker build -f nano-deepspeed/Dockerfile.base -t nano-stack/base:torch-cu13-py312 .  # 仅首次
-#       docker build -f nano-deepspeed/Dockerfile -t nano-stack/train:t2 .                    # 代码改动 ~1min
+# 镜像：docker build -f docker/Dockerfile.base -t nano-stack/base:torch-cu13-py312 docker/  # 仅首次（C4 v1.1：L1 上下文 = docker/）
+#       docker build -f nano-deepspeed/Dockerfile -t nano-stack/train:t2 .                  # 代码改动 ~1min（L2 上下文 = stack 根）
 #       minikube -p nano-stack image load nano-stack/base:torch-cu13-py312 nano-stack/train:t2
 # 部署：kubectl apply -f deploy/cluster/train/train-job.yaml && kubectl wait --for=condition=complete job/nano-train --timeout=900s
 # 产物：minikube ssh -- ls /mnt/nano-stack/train/v9/ckpt/step000020

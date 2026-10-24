@@ -14,11 +14,15 @@ NODE_PORT=30080
 # 集群钉死 nano-stack（minikube/AGENTS.md §1；默认 profile `minikube` 是历史误建，
 # 无 GPU checkpoint——T2b 权重与 device plugin 都只在 nano-stack 节点上）
 PROFILE=nano-stack
-kubectl config current-context 2>/dev/null | grep -q "^$PROFILE$" || kubectl config use-context "$PROFILE"
 RESULTS=()
 FAILED=0
 pass() { RESULTS+=("\"$1\":\"pass\""); echo "PASS $1 ${2:-}"; }
 fail() { RESULTS+=("\"$1\":\"fail\""); echo "FAIL $1 ${2:-}"; FAILED=1; }
+# stage-0 基础设施硬检查（issue #6）：use-context/apply/wait 失败必须 fast-fail，
+# 不得漏进 E1 空转 420s 把 infra 错误误报为 E1 失败；E1–E6 fail-continue 不受影响
+hard() { fail PRE "$1"; printf 'VERIFY_JSON={%s}\n' "$(IFS=,; echo "${RESULTS[*]}")"; exit 1; }
+kubectl config current-context 2>/dev/null | grep -q "^$PROFILE$" || kubectl config use-context "$PROFILE" \
+  || hard "use-context $PROFILE failed"
 
 replicas() { kubectl -n "$NS" get deploy nano-vllm-engine -o jsonpath='{.spec.replicas}'; }
 poll_replicas() { # poll_replicas <desc> <timeout_s> <want> — re-read every tick
@@ -43,10 +47,10 @@ if [ "${ALLOC:-0}" = "0" ]; then
   sleep 10
   ALLOC=$(kubectl get nodes -o jsonpath='{.items[0].status.allocatable.nvidia\.com\/gpu}')
 fi
-[ "${ALLOC:-0}" != "0" ] || { fail PRE "no GPU allocatable"; printf 'VERIFY_JSON={%s}\n' "$(IFS=,; echo "${RESULTS[*]}")"; exit 1; }
+[ "${ALLOC:-0}" != "0" ] || hard "no GPU allocatable"
 # 权重存在性（T2b V9 产物；缺失则先跑 deploy/cluster/train/train-job.yaml）
 minikube -p "$PROFILE" ssh -- "test -f /mnt/nano-stack/train/v9/ckpt/step000020/model/model.safetensors" \
-  || { fail PRE "checkpoint missing in minikube VM (run train-job first)"; printf 'VERIFY_JSON={%s}\n' "$(IFS=,; echo "${RESULTS[*]}")"; exit 1; }
+  || hard "checkpoint missing in minikube VM (run train-job first)"
 
 # image refresh discipline（train/002 坑 1：rm → load → sha 比对，不信 tag）。
 # rm 必须节点侧 docker rmi -f：`minikube image rm` 遇到退出容器仍引用镜像时 conflict 失败
@@ -59,13 +63,16 @@ LOCAL_SHA=$(docker images --format '{{.ID}}' nano-stack/engine:vllm)
 # minikube image ls 在本版本只列名字无 ID 列 → sha 取自节点内 docker 视角（远端命令单字符串，train/002 坑 3）；
 # ssh 输出带 \r（command substitution 只剥 \n），必须 tr -d '\r' 否则字符串比较假失败
 NODE_SHA=$(minikube -p "$PROFILE" ssh -- "docker images --format '{{.ID}}' nano-stack/engine:vllm" 2>/dev/null | tr -d '\r' | head -1)
-[ "$LOCAL_SHA" = "$NODE_SHA" ] || { fail PRE "engine image sha mismatch ($LOCAL_SHA vs $NODE_SHA)"; printf 'VERIFY_JSON={%s}\n' "$(IFS=,; echo "${RESULTS[*]}")"; exit 1; }
+[ "$LOCAL_SHA" = "$NODE_SHA" ] || hard "engine image sha mismatch ($LOCAL_SHA vs $NODE_SHA)"
 
 kubectl apply -f 00-namespace.yml -f 01-rbac.yml -f 02-engine.yml \
-  -f 03-prometheus.yml -f 04-gateway.yml -f 05-autoscaler.yml
+  -f 03-prometheus.yml -f 04-gateway.yml -f 05-autoscaler.yml \
+  || hard "kubectl apply rejected manifests"
 kubectl -n "$NS" wait --for=condition=available --timeout=420s \
-  deploy/nano-prometheus deploy/nano-gateway deploy/nano-autoscaler
-kubectl -n "$NS" wait --for=condition=available --timeout=420s deploy/nano-vllm-engine
+  deploy/nano-prometheus deploy/nano-gateway deploy/nano-autoscaler \
+  || hard "core deployments not available (420s)"
+kubectl -n "$NS" wait --for=condition=available --timeout=420s deploy/nano-vllm-engine \
+  || hard "engine deployment not available (420s)"
 
 # ---------- E1: demand-wake from zero → GPU pod serving ---------------------
 # autoscaler min=0 是终态语义：全链 apply 后引擎即被拉到 0（queue=0 无 demand）。
