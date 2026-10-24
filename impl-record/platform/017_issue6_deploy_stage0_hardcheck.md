@@ -1,4 +1,4 @@
-# platform/015 · issue-6 部署编排修复：stage-0 硬检查 + train-job 注释对齐 C4
+# platform/017 · issue-6 部署编排修复：stage-0 硬检查 + train-job 注释对齐 C4
 
 - 日期：2026-10-24
 - 来源：[issue #6](https://github.com/ccijunk/nano-ai-infra-stack/issues/6)（2026-10-09 全仓 review 产出）
@@ -38,5 +38,8 @@
 
 ## 编号与集成说明
 
-- 本记录编号 = platform 目录最大编号（014）+ 1 = **015**。
+- 本记录原编号 = platform 目录最大编号（014）+ 1 = 015；**重编号为 017**（2026-10-24）：
+  `feat/issue-11-t5c-acceptance` 已把 t5c 记录重编号 011→015（90c13a4）并新增 016
+  验收记录——两线撞号，按 149da45 先例由后落地方（本记录）让位，取该分支落地后的
+  最大编号（016）+ 1。
 - commit 直接落 main（issue #3/#5 先例），信息引用 `fixes #6`。
