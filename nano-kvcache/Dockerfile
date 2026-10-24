@@ -6,7 +6,9 @@
 FROM nano-stack/base:py312-slim
 
 # numpy（核心唯一依赖；TUNA 源沿 Dockerfile.base §2.1 实测结论）
-RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple numpy pytest
+# pin = 镜像 pip freeze 现状（issue #7 pin 纪律：防漂移，非升级）
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      numpy==2.5.3 pytest==9.1.1
 
 COPY nano-kvcache/pyproject.toml /tmp/build/pyproject.toml
 COPY nano-kvcache/src /tmp/build/src

@@ -36,3 +36,6 @@ spec:
             - name: NANO_BASE_URL
               value: http://engine-svc:8000
           command: ["python3", "-u", "-m", "pytest", "tests/test_t3c.py", "-v", "--tb=short"]  # 退出码 0 = E-E1 绿（R4）
+          resources:  # 无 GPU，但进程内 import torch（nanovllm.server）→ cpu/mem 按 engine 同类（issue #7）
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "2", memory: 2Gi }

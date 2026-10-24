@@ -10,8 +10,14 @@ spec:
   - name: torch
     image: nano-stack/verify:gpu
     imagePullPolicy: IfNotPresent
-    resources:
+    resources:  # cpu/mem 回填 t6 套件标准（issue #7）
+      requests:
+        cpu: 250m
+        memory: 512Mi
+        nvidia.com/gpu: 1
       limits:
+        cpu: "2"
+        memory: 2Gi
         nvidia.com/gpu: 1
 ---
 apiVersion: v1
@@ -28,6 +34,7 @@ spec:
     - name: CUDA_VISIBLE_DEVICES
       value: ""
     resources:
+      requests: { cpu: 250m, memory: 512Mi }  # 补 requests，limits 沿用（issue #7）
       limits:
         cpu: "1"
         memory: 2Gi

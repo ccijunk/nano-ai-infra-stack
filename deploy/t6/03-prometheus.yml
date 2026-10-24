@@ -61,12 +61,23 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
             - --storage.tsdb.retention.time=2h
           ports:
             - containerPort: 9090
+          readinessProbe:  # /-/ready：WAL replay 完成前不接流量
+            httpGet: { path: /-/ready, port: 9090 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:  # /-/healthy：进程僵死即重启（issue #7：原本无探针）
+            httpGet: { path: /-/healthy, port: 9090 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
           volumeMounts:
             - name: config
               mountPath: /etc/prometheus
+            - name: data  # TSDB 数据卷（issue #7：无卷时写容器可写层，容器重启丢序列）
+              mountPath: /prometheus
           resources:
             requests: { cpu: 50m, memory: 128Mi }
             limits: { cpu: "1", memory: 512Mi }
@@ -74,6 +85,8 @@ spec:
         - name: config
           configMap:
             name: nano-prometheus-config
+        - name: data
+          emptyDir: {}  # 教学单机栈 + 2h retention 够用；跨 pod 重建持久化属 PVC 范畴，不在本批
 ---
 apiVersion: v1
 kind: Service

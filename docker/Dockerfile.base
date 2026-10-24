@@ -47,9 +47,10 @@ RUN pip3 install --break-system-packages --no-cache-dir \
 
 # pytest：C5 裁决③——高频依赖进 base，装一次全栈 L2 继承（挂载即测）；
 # 不放各 L2（重复决策面）。层序在 torch 之后：pin 变更才重建本层。
+# pin = 本镜像 pip freeze 现状（issue #7 pin 纪律：防漂移，非升级）。
 RUN pip3 install --break-system-packages --no-cache-dir --index-url ${PIP_INDEX} \
       --retries 10 --timeout 180 \
-      safetensors numpy hatchling pytest
+      safetensors==0.8.0 numpy==2.5.3 hatchling==1.32.4 pytest==9.1.1
 
 # 自检（C4 §6）：
 #   docker run --rm nano-stack/base:torch-cu13-py312 \

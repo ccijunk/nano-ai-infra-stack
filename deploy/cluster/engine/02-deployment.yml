@@ -31,8 +31,14 @@ spec:
             httpGet: {path: /health, port: 8000}
             initialDelaySeconds: 60
             periodSeconds: 10
-          resources:
+          resources:  # cpu/mem 回填 t6 套件标准（issue #7：旧清单仅 GPU limit）
+            requests:
+              cpu: 250m
+              memory: 512Mi
+              nvidia.com/gpu: 1
             limits:
+              cpu: "2"
+              memory: 2Gi
               nvidia.com/gpu: 1
           volumeMounts:
             - name: model

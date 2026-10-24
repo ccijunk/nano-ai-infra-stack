@@ -8,7 +8,10 @@ FROM nano-stack/base:py312-slim
 
 # hatchling = wheel build backend (pyproject); pytest = C5 ruling ③ spirit —
 # the test runner lives in the image so LV1-b runs offline inside it.
-RUN pip install --no-cache-dir hatchling pytest
+# TUNA = the declared general pip index (C4 §2.1; issue #7); pins = pip freeze
+# of the built image (drift guard, no upgrades).
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+      hatchling==1.32.4 pytest==9.1.1
 
 COPY nano-aibrix/pyproject.toml /build/nano-aibrix/
 COPY nano-aibrix/src /build/nano-aibrix/src
