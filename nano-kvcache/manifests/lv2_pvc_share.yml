@@ -1,15 +1,14 @@
 # T5c LV2 — PVC 跨容器共享 = PD 传输介质机制证明（C6 §6 互通判据）。
 # 单 pod 双容器：initContainer（writer）put 块 → 主容器（reader）get 逐元素断言。
 # 两容器无共享内存，唯一通路 = PVC 文件（C6 布局）。测的是交付物（镜像内安装包）。
-# 跑法：
-#   kubectl apply -f nano-kvcache/manifests/lv2_pvc_share.yml && \
-#   kubectl wait --for=condition=complete --timeout=300s job/nano-kvcache-lv2 && \
-#   kubectl logs job/nano-kvcache-lv2 -c reader | tail -3
+# v2（issue #11 场景 1）：writer L1 缩至 256B——恰容 2 块 ×128B，第 3 块触发 LRU
+# 驱逐（evictions==1）：「L1→L2 offload」从 write-through 直写升级为驱逐路径可见。
+# 跑法：bash nano-kvcache/manifests/verify_lv2.sh（或本文件单跑，见 verify 脚本）
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: nano-kvcache-lv2
-  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack, suite: nano-kvcache-lv2 }
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: standard
@@ -21,7 +20,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: nano-kvcache-lv2
-  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack }
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack, suite: nano-kvcache-lv2 }
 spec:
   backoffLimit: 0
   template:
@@ -40,9 +39,12 @@ spec:
               # [2, L, B, H, D] block shape (model_runner.py:125 view semantics)
               blocks = [np.full((2, 2, 4, 2, 2), i + 1, dtype=np.float16)
                         for i in range(3)]
-              cache = TwoTierCache(LRUL1(1 << 20), FileSystemL2("/data"), "nano-model")
+              # L1 = 256B = 2×128B: the third put evicts the LRU block —
+              # the true L1→L2 offload path (write-through keeps L2 complete)
+              cache = TwoTierCache(LRUL1(256), FileSystemL2("/data"), "nano-model")
               cache.put([0xA1, 0xA2, 0xA3], blocks)
               print("writer:", cache.stats()); assert cache.stats()["puts"] == 3
+              assert cache.stats()["evictions"] == 1
           volumeMounts: [{ name: data, mountPath: /data }]
       containers:
         - name: reader

@@ -73,7 +73,7 @@
 - 实现 T3b 的 `KVOffloadTier` Protocol（结构化子类型，不 import 引擎）
 - L1 进程内存储 + 驱逐（lru 必做 / s3fifo 选做）；L2 PVC 文件布局（文件名 = block hash，冻结为 **C6 契约**）
 - 定位：PD 分离（T5b stretch）的 KV 传输介质（aibrix SHFS 同构——P/D 无直连）
-- 状态：**T5c 交付 + C6 v1.0 冻结**（platform/011：LV1-a/b + LV2 全绿，bf16 uint16-container seam 验证）
+- 状态：**T5c 交付 + C6 v1.0 冻结**（platform/015：LV1-a/b + LV2 全绿，bf16 uint16-container seam 验证）
 
 ### F6 · 编排与观测 — `deploy/` + `demos/`（T6）
 - 声明式 manifests：namespace / 双引擎 Deployment+Service / gateway / 压测 Job（shared-prefix workload）/ ServiceMonitor + Grafana dashboard ConfigMap

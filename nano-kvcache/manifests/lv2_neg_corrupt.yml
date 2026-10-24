@@ -1,0 +1,76 @@
+# T5c LV2 场景 B（issue #11）——损坏块 = miss 不 = 错误结果（C6 §4 原子性集群级验证）。
+# seed 容器 put 3 块后破坏【已发布】文件（garbage 覆写 / 截断）→ reader 断言：
+# 坏块 get → None（绝不返回错误数据）、好块数值不变、unknown miss、后续读写不受污染。
+# LV1 单进程负向（tests/test_l2.py::test_v4_corrupt_file_is_miss_not_crash）已有，
+# 本 Job 是共享 PVC 上的集群级载体。跑法：bash nano-kvcache/manifests/verify_lv2.sh
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nano-kvcache-lv2-neg
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack, suite: nano-kvcache-lv2 }
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nano-kvcache-lv2-neg
+  labels: { app.kubernetes.io/part-of: nano-ai-infra-stack, suite: nano-kvcache-lv2 }
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: { app: nano-kvcache-lv2-neg }
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: seed
+          image: nano-stack/kvcache:t5c
+          command: [python3, -c]
+          args:
+            - |
+              from pathlib import Path
+              import numpy as np
+              from nano_kvcache import FileSystemL2, LRUL1, TwoTierCache
+              blocks = [np.full((2, 2, 4, 2, 2), i + 1, dtype=np.float16)
+                        for i in range(3)]
+              cache = TwoTierCache(LRUL1(1 << 20), FileSystemL2("/data"), "neg-model")
+              cache.put([0xB1, 0xB2, 0xB3], blocks)
+              # corrupt PUBLISHED files (post-replace, i.e. real bit-rot shape):
+              # garbage overwrite + truncated-to-bad-magic
+              p = Path("/data/neg-model")
+              (p / f"{0xB1:016x}.bin").write_bytes(b"XXXXjunk-junk-junk")
+              (p / f"{0xB2:016x}.bin").write_bytes(
+                  (p / f"{0xB2:016x}.bin").read_bytes()[:6])
+              print("seed: 3 blocks published, B1 garbage-overwritten, B2 truncated")
+          volumeMounts: [{ name: data, mountPath: /data }]
+      containers:
+        - name: reader
+          image: nano-stack/kvcache:t5c
+          command: [python3, -c]
+          args:
+            - |
+              import numpy as np
+              from nano_kvcache import FileSystemL2, LRUL1, TwoTierCache
+              cache = TwoTierCache(LRUL1(1 << 20), FileSystemL2("/data"), "neg-model")
+              got = cache.get([0xB1, 0xB2, 0xB3, 0xBEEF])
+              assert got[0] is None, "garbage block must be a miss, not wrong data"
+              assert got[1] is None, "truncated block must be a miss, not wrong data"
+              assert got[3] is None, "unknown hash must miss"
+              want = np.full((2, 2, 4, 2, 2), 3, dtype=np.float16)
+              assert got[2] is not None and np.array_equal(got[2], want), "healthy block damaged"
+              # cache unpolluted: subsequent put/get on the same instance works
+              cache.put([0xB4], [np.full((2, 2, 4, 2, 2), 9, dtype=np.float16)])
+              back = cache.get([0xB4])[0]
+              assert back is not None and np.array_equal(
+                  back, np.full((2, 2, 4, 2, 2), 9, dtype=np.float16))
+              assert cache.stats()["misses"] == 3
+              print("reader: corrupt=miss not wrong-answer OK", cache.stats())
+          volumeMounts: [{ name: data, mountPath: /data }]
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: nano-kvcache-lv2-neg }
