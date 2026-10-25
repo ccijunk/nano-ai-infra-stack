@@ -1,0 +1,18 @@
+digraph "packages_vllm_v41" {
+rankdir=BT
+charset="utf-8"
+"vllm.models.deepseek_v41.attention" [color="black", label=<vllm.models.deepseek_v41.attention>, shape="box", style="solid"];
+"vllm.models.deepseek_v41.common.engram" [color="black", label=<vllm.models.deepseek_v41.common.engram>, shape="box", style="solid"];
+"vllm.models.deepseek_v41.compressor" [color="black", label=<vllm.models.deepseek_v41.compressor>, shape="box", style="solid"];
+"vllm.models.deepseek_v41.nvidia.dspark" [color="black", label=<vllm.models.deepseek_v41.nvidia.dspark>, shape="box", style="solid"];
+"vllm.models.deepseek_v41.nvidia.engram" [color="black", label=<vllm.models.deepseek_v41.nvidia.engram>, shape="box", style="solid"];
+"vllm.models.deepseek_v41.nvidia.model" [color="black", label=<vllm.models.deepseek_v41.nvidia.model>, shape="box", style="solid"];
+"vllm.models.deepseek_v41.nvidia.vl_model" [color="black", label=<vllm.models.deepseek_v41.nvidia.vl_model>, shape="box", style="solid"];
+"vllm.models.deepseek_v41.sparse_mla" [color="black", label=<vllm.models.deepseek_v41.sparse_mla>, shape="box", style="solid"];
+"vllm.models.deepseek_v41.attention" -> "vllm.models.deepseek_v41.compressor" [arrowhead="open", arrowtail="none"];
+"vllm.models.deepseek_v41.nvidia.dspark" -> "vllm.models.deepseek_v41.nvidia.model" [arrowhead="open", arrowtail="none"];
+"vllm.models.deepseek_v41.nvidia.engram" -> "vllm.models.deepseek_v41.common.engram" [arrowhead="open", arrowtail="none"];
+"vllm.models.deepseek_v41.nvidia.model" -> "vllm.models.deepseek_v41.attention" [arrowhead="open", arrowtail="none"];
+"vllm.models.deepseek_v41.nvidia.model" -> "vllm.models.deepseek_v41.nvidia.engram" [arrowhead="open", arrowtail="none"];
+"vllm.models.deepseek_v41.nvidia.vl_model" -> "vllm.models.deepseek_v41.nvidia.model" [arrowhead="open", arrowtail="none"];
+}

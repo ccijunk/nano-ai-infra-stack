@@ -1,0 +1,7 @@
+digraph "packages_sglang_v4" {
+rankdir=BT
+charset="utf-8"
+"deepseek_v4" [color="black", label=<deepseek_v4>, shape="box", style="solid"];
+"deepseek_v4_dspark" [color="black", label=<deepseek_v4_dspark>, shape="box", style="solid"];
+"deepseek_v4_nextn" [color="black", label=<deepseek_v4_nextn>, shape="box", style="solid"];
+}
