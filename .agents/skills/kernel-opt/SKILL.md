@@ -135,6 +135,7 @@ docker run --rm --gpus all --network none -v "$PWD":/w -w /w \
 ## 8. 参考文件
 
 - `references/optimization-strategies.md` —— 按瓶颈分类的策略目录（含指令门槛自查表）
+- `references/kda.md` —— KDA 事实卡（三步 DPLR / 状态规模 / chunk 与 split / 架构白名单 / 来源清单）
 - `templates/trial-notes.md` —— 变体笔记模板
 - `templates/kernel_triton.py` —— Triton kernel 骨架（含本仓库的精度与边界惯例）
 - `scripts/bench.py` —— 通用测速器（输出 JSON）
