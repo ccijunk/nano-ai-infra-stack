@@ -53,6 +53,31 @@ E3 verdict=REUSE
 - B 与 C 共存 ⇒ 分配器可以复用 A 腾出的区域，**不是只能在高水位之上追加**（否则 B 必须等到 1408 µs）。
 - E3 窗口内 `Q2=HIT(suspect) window=224µs` 是 A 退出到 B 到达之间的派发延迟，不是阻塞。
 
+### 结论 3：E4 / E4b——更大的请求仍被立即接纳
+
+先修正一个前提：**6 × 16 KB 装不进一个 SM**。E0 实测 `nmax(16 KB) = 5`（5×16384 + 5×1024 保留 = 87040 ≤ 102400；第 6 个超限）。所以碎片构型改为 5 × 16 KB。
+
+- E4：每 SM 的 ord=1、3 在 600 µs 退出（两个洞 + 15–20 KB 尾），然后提交 B(32 KB)；
+- E4b：只让 ord=2 退出（单洞，避开"两个洞是否相邻"的混淆），然后提交 D(24 KB)。
+
+```
+E4  sms_with_5_blocks=20/20  long_end_min=1400.8us
+E4  B_start_first=1412.1us  submit_to_start=5.1us    verdict=NOT_BLOCKED
+E4b early_ends=20  long_end_min=1400.8us
+E4b free_total=31744B（尾 15360 + 洞 16384） request=24576B
+E4b D_start_first=602.1us  submit_to_start=23.6us     verdict=NOT_BLOCKED
+```
+
+判据改为 **提交→启动延迟**：`stamp` kernel 与目标 kernel 同 stream 入队，两者都是 `%globaltimer`。这一步是必须的——host 侧 `sleep_for(700µs)` 实测会抖到 1.4 ms（E4 那一轮 `B_start_first=1412 µs` 就是抖动，而 `submit_to_start=5.1 µs` 才是真值）。
+
+解读与边界：
+
+- 按"放置顺序 = 到达顺序"推，单洞 16 KB + 尾 15 KB 互不相邻，24 KB 请求本应被卡到 1400 µs；实测 23.6 µs 就进入。
+- 这说明二者之一：**(a)** 分配器会合并空闲块或搬移；**(b)** 放置顺序不等于到达顺序，洞恰好与尾相邻。
+- 无地址观测无法区分 (a)/(b)。因此 E4b 的 `NOT_BLOCKED` 只证明"总空闲够时请求能被满足"，不证明"用了合并/搬移"。
+
+至此 E0–E4b 的全部构型都没有出现"总空闲 ≥ 请求、却始终无法满足"的情况。
+
 ### 边界（不得省略）
 
 1. 观测不到洞的**地址**：B 也可能落在 C 之上连续的尾部区间，因此"REUSE"证明的是"B 能进"，不是"低位洞被就地复用"。

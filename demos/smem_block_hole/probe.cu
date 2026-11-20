@@ -34,8 +34,8 @@ struct Rec {
   unsigned int       kid_phase;
 };
 
-static const int KID_A = 0, KID_B = 1, KID_C = 2;
-static const int SMEM_B[3] = {64 * 1024, 32 * 1024, 16 * 1024};
+static const int KID_A = 0, KID_B = 1, KID_C = 2, KID_D = 3;
+static const int SMEM_B[4] = {64 * 1024, 32 * 1024, 16 * 1024, 24 * 1024};
 static const int THREADS   = 128;
 
 // ---------------------------------------------------------------- 探针 kernel
@@ -69,6 +69,46 @@ __global__ void probe(Rec *rec, unsigned int *slot, int kid,
     rec[i].smid      = smid;
     rec[i].kid_phase = (unsigned int)kid | (1u << 16);
   }
+}
+
+// E4 用：按「本 SM 内的到达序号 ord」决定退出时刻，不依赖 blockIdx→SM 的映射。
+// kid_phase 的 bit17 起存 ord，便于 host 侧重建每 SM 的局部布局。
+__global__ void probe_ord(Rec *rec, unsigned int *slot, unsigned int *smcnt,
+                          unsigned long long long_ns, unsigned long long short_ns,
+                          unsigned int early_mask) {
+  extern __shared__ char smem[];
+  smem[threadIdx.x] = 1;
+  unsigned long long t0, t1, now;
+  unsigned int smid;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
+  asm volatile("mov.u32 %0, %%smid;" : "=r"(smid));
+  __shared__ int myord;
+  if (threadIdx.x == 0) {
+    myord = (int)atomicAdd(&smcnt[smid], 1u);
+    unsigned int i = atomicAdd(slot, 1u);
+    rec[i].t         = t0;
+    rec[i].smid      = smid;
+    rec[i].kid_phase = (unsigned int)KID_C | ((unsigned int)myord << 17);
+  }
+  __syncthreads();
+
+  bool early = ((early_mask >> (myord & 31)) & 1u) != 0;   // 由 host 指定哪几个 ord 先走
+  unsigned long long until = t0 + (early ? short_ns : long_ns);
+  now = t0;
+  while (now < until) asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t1));
+  if (threadIdx.x == 0) {
+    unsigned int i = atomicAdd(slot, 1u);
+    rec[i].t         = t1;
+    rec[i].smid      = smid;
+    rec[i].kid_phase = (unsigned int)KID_C | (1u << 16) | ((unsigned int)myord << 17);
+  }
+}
+
+// 提交时刻打点：与后续 kernel 同 stream 入队，两者之差 = 「提交→启动」的排队延迟（GPU 时钟）
+__global__ void stamp(unsigned long long *out) {
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(*out));
 }
 
 // ---------------------------------------------------------------- host 侧
@@ -365,6 +405,170 @@ int main() {
     }
     auto tl3 = timeline(runs, grids, d);
     verdict(tl3, 50, "E3");
+  }
+
+  // ---------------- E4：真碎片测试 ----------------
+  // 每个 SM 用 5×16KB 填到 nmax（5 是 E0 实测值，6 个装不下：6×16KB + 每 block 1KB 保留 > 100KB）。
+  // 让每 SM 的第 2、4 个 block（ord=1,3）在 600 µs 退出，其余 3 个留到 1400 µs。
+  // 形状：16K(活) 16K(洞) 16K(活) 16K(洞) 16K(活) + 20K 尾。
+  // 此时总空闲 = 16+16+20 = 52 KB ≥ 32 KB，但最大连续只有 20 KB（尾部），
+  // 且两个洞互不相邻、也不与尾部相邻 ⇒ B(32KB) 若在 1400 µs 前进入，
+  // 只能是分配器做了合并/搬移；否则被卡住就是「总空闲够、无连续区间够」的确证。
+  printf("\n== E4 fragmentation: 5x16KB/SM, ord 1&3 exit at 600us -> B(32KB) at +700us ==\n");
+  {
+    const int PER_SM = 5;
+    const int grid   = d.sms * PER_SM;
+    cudaStream_t s1, s2;
+    CUDA_CHECK(cudaStreamCreate(&s1));
+    CUDA_CHECK(cudaStreamCreate(&s2));
+
+    Job jc = alloc_job(grid);
+    Job jb = alloc_job(d.sms);
+    unsigned int *smcnt = nullptr;
+    CUDA_CHECK(cudaMalloc(&smcnt, sizeof(unsigned int) * d.sms));
+    CUDA_CHECK(cudaMemsetAsync(smcnt, 0, sizeof(unsigned int) * d.sms, s1));
+    CUDA_CHECK(cudaFuncSetAttribute((const void *)probe_ord,
+                                    cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                    SMEM_B[KID_C]));
+    probe_ord<<<grid, THREADS, SMEM_B[KID_C], s1>>>(jc.rec, jc.slot, smcnt, 1400000ULL, 600000ULL, 0xAu);
+    CUDA_CHECK(cudaGetLastError());
+
+    std::this_thread::sleep_for(std::chrono::microseconds(700));
+    unsigned long long *st = nullptr;
+    CUDA_CHECK(cudaMalloc(&st, sizeof(unsigned long long)));
+    stamp<<<1, 1, 0, s2>>>(st);              // 记录 B 的提交时刻（GPU 时钟）
+    submit(jb, KID_B, d.sms, s2, 100000ULL, 0);   // B(32KB)
+
+    CUDA_CHECK(cudaDeviceSynchronize());
+    cudaStreamDestroy(s1);
+    cudaStreamDestroy(s2);
+
+    std::vector<std::vector<Rec>> runs{collect(jc), collect(jb)};
+    dump_csv(runs, "out/e4.csv");
+    cudaFree(smcnt);
+    unsigned long long sv = 0;
+    CUDA_CHECK(cudaMemcpy(&sv, st, sizeof(sv), cudaMemcpyDeviceToHost));
+    cudaFree(st);
+
+    unsigned long long t0 = ~0ULL;
+    for (const auto &r : runs)
+      for (const Rec &x : r) t0 = std::min(t0, x.t);
+
+    // 每 SM 的 5 个 ord 是否齐全，以及长驻 block 的最早退出时刻
+    std::vector<int> seen(d.sms, 0);
+    double long_end_min = 1e30;
+    for (const Rec &x : runs[0]) {
+      int ord  = (int)(x.kid_phase >> 17);
+      bool end = (x.kid_phase >> 16) & 1u;
+      if (!end) seen[x.smid] |= (1 << (ord & 31));
+      else if (!(ord == 1 || ord == 3)) long_end_min = std::min(long_end_min, (x.t - t0) / 1000.0);
+    }
+    int full = 0;
+    for (int s = 0; s < d.sms; ++s) full += (seen[s] == 0x1f);   // 0..4 全到
+    printf("E4 sms_with_5_blocks=%d/%d  long_end_min=%.1f us\n", full, d.sms, long_end_min);
+
+    double bfirst = 1e30;
+    unsigned long long bfirst_abs = ~0ULL;
+    for (const Rec &x : runs[1])
+      if (((x.kid_phase >> 16) & 1u) == 0 && x.t < bfirst_abs) {
+        bfirst_abs = x.t;
+        bfirst = (x.t - t0) / 1000.0;
+      }
+    if (bfirst > 1e29) printf("E4 B_never_started\n");
+    else {
+      printf("E4 B_start_first=%.1f us（相对首个 16KB block）  submit_to_start=%.1f us\n",
+             bfirst, (double)(bfirst_abs - sv) / 1000.0);
+    }
+
+    // 判据用「提交→启动」延迟：不受 host sleep 与 GPU 时钟换算误差影响。
+    // 未被阻塞时应为数十 µs；被阻塞则要等到长驻 block 退出（约 800 µs 后）。
+    bool can_reuse = bfirst_abs != ~0ULL && (bfirst_abs - sv) < 500000ULL;
+    printf("E4 verdict=%s （%s）\n", can_reuse ? "NOT_BLOCKED" : "BLOCKED",
+           can_reuse ? "B 在提交后立即进入 → 空闲区（洞/尾）能被利用，未见不可复用空洞"
+                     : "B 被卡住到长驻 block 退出 → 待复核");
+
+    std::vector<int> g4{grid, d.sms};
+    auto tl4 = timeline(runs, g4, d);
+    verdict(tl4, 50, "E4");
+  }
+
+  // ---------------- E4b：单洞版（去掉「两个洞是否相邻」这个混淆） ----------------
+  // 5×16KB，只让每 SM 的 ord=2（按到达序在中间）退出 → 只剩 1 个洞。
+  // 记账（含每 block 1KB 保留）：5×17408=87040，剩 15360；一个退出后总空闲 31744 B。
+  // 请求 24KB：总量够，但最大连续只有 16384（洞）或 15360（尾），且二者不相邻
+  // （前提：放置按到达序，ord2 不在最顶端）。
+  // 若仍被卡到 1400 µs，即「总空闲 ≥ 请求、无连续区间」的确证；若提前进入，
+  // 说明分配器会合并/搬移，或放置顺序与到达序不符。
+  printf("\n== E4b single-hole: 5x16KB/SM, only ord 2 exits -> D(24KB) at +700us ==\n");
+  {
+    const int PER_SM = 5;
+    const int grid   = d.sms * PER_SM;
+    cudaStream_t s1, s2;
+    CUDA_CHECK(cudaStreamCreate(&s1));
+    CUDA_CHECK(cudaStreamCreate(&s2));
+
+    Job jc = alloc_job(grid);
+    Job jd = alloc_job(d.sms);
+    unsigned int *smcnt = nullptr;
+    CUDA_CHECK(cudaMalloc(&smcnt, sizeof(unsigned int) * d.sms));
+    CUDA_CHECK(cudaMemsetAsync(smcnt, 0, sizeof(unsigned int) * d.sms, s1));
+    CUDA_CHECK(cudaFuncSetAttribute((const void *)probe_ord,
+                                    cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                    SMEM_B[KID_C]));
+    probe_ord<<<grid, THREADS, SMEM_B[KID_C], s1>>>(jc.rec, jc.slot, smcnt, 1400000ULL, 600000ULL, 0x4u);
+    CUDA_CHECK(cudaGetLastError());
+
+    std::this_thread::sleep_for(std::chrono::microseconds(700));
+    unsigned long long *st = nullptr;
+    CUDA_CHECK(cudaMalloc(&st, sizeof(unsigned long long)));
+    stamp<<<1, 1, 0, s2>>>(st);              // 记录 D 的提交时刻（GPU 时钟）
+    submit(jd, KID_D, d.sms, s2, 100000ULL, 0);   // D(24KB)
+
+    CUDA_CHECK(cudaDeviceSynchronize());
+    cudaStreamDestroy(s1);
+    cudaStreamDestroy(s2);
+
+    std::vector<std::vector<Rec>> runs{collect(jc), collect(jd)};
+    dump_csv(runs, "out/e4b.csv");
+    cudaFree(smcnt);
+    unsigned long long sv = 0;
+    CUDA_CHECK(cudaMemcpy(&sv, st, sizeof(sv), cudaMemcpyDeviceToHost));
+    cudaFree(st);
+
+    unsigned long long t0 = ~0ULL;
+    for (const auto &r : runs)
+      for (const Rec &x : r) t0 = std::min(t0, x.t);
+
+    double long_end_min = 1e30;
+    int early_end = 0;
+    for (const Rec &x : runs[0]) {
+      int ord  = (int)(x.kid_phase >> 17);
+      bool end = (x.kid_phase >> 16) & 1u;
+      if (end && ord != 2) long_end_min = std::min(long_end_min, (x.t - t0) / 1000.0);
+      if (end && ord == 2) ++early_end;
+    }
+    printf("E4b early_ends=%d  long_end_min=%.1f us\n", early_end, long_end_min);
+
+    double dfirst = 1e30;
+    unsigned long long dfirst_abs = ~0ULL;
+    for (const Rec &x : runs[1])
+      if (((x.kid_phase >> 16) & 1u) == 0 && x.t < dfirst_abs) {
+        dfirst_abs = x.t;
+        dfirst = (x.t - t0) / 1000.0;
+      }
+
+    const long long free_total = 15360 + 16384;   // 尾 + 一个洞
+    printf("E4b free_total=%lld B（尾 15360 + 洞 16384） request=%d B  max_contig<=16384 B\n",
+           free_total, SMEM_B[KID_D]);
+    if (dfirst > 1e29) printf("E4b D_never_started\n");
+    else printf("E4b D_start_first=%.1f us  submit_to_start=%.1f us\n",
+                dfirst, (double)(dfirst_abs - sv) / 1000.0);
+
+    // 与 E4 同一判据：提交→启动延迟 < 500 µs 视为立即进入。
+    bool blocked = !(dfirst_abs != ~0ULL && (dfirst_abs - sv) < 500000ULL);
+    printf("E4b verdict=%s （%s）\n", blocked ? "BLOCKED" : "NOT_BLOCKED",
+           blocked ? "总空闲 >= 24KB 但无 24KB 连续区间，D 被卡住 → 碎片成立（前提：放置按到达序）"
+                   : "D 提交后立即进入 → 分配器可合并/搬移，或放置顺序与到达序不符");
   }
 
   return 0;
