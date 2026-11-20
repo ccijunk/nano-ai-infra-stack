@@ -27,11 +27,13 @@
   } while (0)
 
 // ---------------------------------------------------------------- 记录结构
-// 16 B，便于 coalesced 回读。kid_phase：低 16 位 = kid，bit16 = phase(0 启动/1 退出)
+// kid_phase：低 16 位 = kid，bit16 = phase(0 启动/1 退出)
+// off = dynamic smem 在 SMEM 窗口内的偏移（__cvta_generic_to_shared），用于直接观察放置位置
 struct Rec {
   unsigned long long t;
   unsigned int       smid;
   unsigned int       kid_phase;
+  unsigned int       off;
 };
 
 static const int KID_A = 0, KID_B = 1, KID_C = 2, KID_D = 3;
@@ -55,6 +57,7 @@ __global__ void probe(Rec *rec, unsigned int *slot, int kid,
     rec[i].t         = t0;
     rec[i].smid      = smid;
     rec[i].kid_phase = (unsigned int)kid;
+    rec[i].off       = (unsigned int)__cvta_generic_to_shared(smem);
   }
 
   // 驻留：spin_ns + stagger_ns × (blockIdx & 7)，使退出时刻可预测地错开
@@ -68,6 +71,7 @@ __global__ void probe(Rec *rec, unsigned int *slot, int kid,
     rec[i].t         = t1;
     rec[i].smid      = smid;
     rec[i].kid_phase = (unsigned int)kid | (1u << 16);
+    rec[i].off       = (unsigned int)__cvta_generic_to_shared(smem);
   }
 }
 
@@ -89,6 +93,7 @@ __global__ void probe_ord(Rec *rec, unsigned int *slot, unsigned int *smcnt,
     rec[i].t         = t0;
     rec[i].smid      = smid;
     rec[i].kid_phase = (unsigned int)KID_C | ((unsigned int)myord << 17);
+    rec[i].off       = (unsigned int)__cvta_generic_to_shared(smem);
   }
   __syncthreads();
 
@@ -103,6 +108,7 @@ __global__ void probe_ord(Rec *rec, unsigned int *slot, unsigned int *smcnt,
     rec[i].t         = t1;
     rec[i].smid      = smid;
     rec[i].kid_phase = (unsigned int)KID_C | (1u << 16) | ((unsigned int)myord << 17);
+    rec[i].off       = (unsigned int)__cvta_generic_to_shared(smem);
   }
 }
 
@@ -273,12 +279,12 @@ static bool verdict(const std::vector<Sample> &tl, long long T_us, const char *t
 static void dump_csv(const std::vector<std::vector<Rec>> &runs, const char *path) {
   FILE *f = fopen(path, "w");
   if (!f) { fprintf(stderr, "无法写 %s\n", path); return; }
-  fprintf(f, "kernel,smid,t_ns,phase,smem_b\n");
+  fprintf(f, "kernel,smid,t_ns,phase,smem_b,off\n");
   for (size_t r = 0; r < runs.size(); ++r) {
     for (const Rec &x : runs[r]) {
       int kid = (int)(x.kid_phase & 0xffff);
       int ph  = (int)((x.kid_phase >> 16) & 1u);
-      fprintf(f, "%d,%u,%llu,%d,%d\n", kid, x.smid, x.t, ph, SMEM_B[kid]);
+      fprintf(f, "%d,%u,%llu,%d,%d,%u\n", kid, x.smid, x.t, ph, SMEM_B[kid], x.off);
     }
   }
   fclose(f);
@@ -487,6 +493,32 @@ int main() {
            can_reuse ? "B 在提交后立即进入 → 空闲区（洞/尾）能被利用，未见不可复用空洞"
                      : "B 被卡住到长驻 block 退出 → 待复核");
 
+    // 直读偏移的尝试（结论：不可行）
+    // __cvta_generic_to_shared 给的是 CTA 相对地址：同一 SM 上 5 个 block 若报同一个值，
+    // 说明它只是「静态 smem 之后的 dynamic 基址」，硬件访存时才加该 CTA 的 SMEM 基址。
+    // 物理放置（谁占 [16K,32K)）在软件侧没有任何可读接口。
+    std::map<int, std::map<unsigned int, int>> offs;
+    for (const Rec &x : runs[0])
+      if (((x.kid_phase >> 16) & 1u) == 0) offs[x.smid][x.off]++;
+    int distinct_ok = 0;
+    unsigned int sample = 0;
+    for (auto &kv : offs) {
+      if (kv.second.size() > 1) ++distinct_ok;
+      if (!sample) sample = kv.second.begin()->first;
+    }
+    printf("E4 off_values_per_sm=%d/%zu  sample_off=+%u  ⇒ %s\n",
+           distinct_ok, offs.size(), sample,
+           distinct_ok ? "每 SM 报多个值（物理偏移可观测）"
+                       : "全 SM 同值：CTA 相对地址，物理放置不可观测");
+    if (bfirst_abs != ~0ULL) {
+      for (const Rec &x : runs[1])
+        if (((x.kid_phase >> 16) & 1u) == 0 && x.t == bfirst_abs) {
+          printf("E4 B_first smid=%u off=+%u（同为 CTA 相对值，无法判定落在哪个物理区）\n",
+                 x.smid, x.off);
+          break;
+        }
+    }
+
     std::vector<int> g4{grid, d.sms};
     auto tl4 = timeline(runs, g4, d);
     verdict(tl4, 50, "E4");
@@ -569,6 +601,16 @@ int main() {
     printf("E4b verdict=%s （%s）\n", blocked ? "BLOCKED" : "NOT_BLOCKED",
            blocked ? "总空闲 >= 24KB 但无 24KB 连续区间，D 被卡住 → 碎片成立（前提：放置按到达序）"
                    : "D 提交后立即进入 → 分配器可合并/搬移，或放置顺序与到达序不符");
+
+    // 偏移同样不可观测（见 E4 说明）；D 报出的是 CTA 相对值
+    if (dfirst_abs != ~0ULL) {
+      for (const Rec &x : runs[1])
+        if (((x.kid_phase >> 16) & 1u) == 0 && x.t == dfirst_abs) {
+          printf("E4b D_first smid=%u off=+%u（CTA 相对值；洞径 16KB < 请求 24KB，"
+                 "进入即证明 24KB 连续区存在）\n", x.smid, x.off);
+          break;
+        }
+    }
   }
 
   return 0;
