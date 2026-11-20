@@ -12,6 +12,8 @@
 #include <vector>
 #include <map>
 #include <algorithm>
+#include <thread>
+#include <chrono>
 #include <cuda_runtime.h>
 
 #define CUDA_CHECK(x)                                                        \
@@ -309,5 +311,61 @@ int main() {
          "  Q2=MISS 是较强证据（连上界都腾不出空间）\n"
          "  Q2=HIT  只说明「某 SM 有空间却零分配」，无法区分「洞」与「调度器不打包」——"
          "仅作为 E3 的触发条件\n");
+
+  // ---------------- E3：决定性实验（LIFO/栈 vs 可复用） ----------------
+  // 布局假设：A(64KB) 先占低位，C(16KB) 紧随其上 → 尾部剩 20KB。
+  // A 在 600 µs 退出后，若分配器能复用低位的 64KB 洞，B(32KB) 应立即进入；
+  // 若只能在「高水位之上」分配（栈式），B 要等 C 退出（1400 µs）。
+  // 此时 SM 上空闲 84KB > 32KB，是命题 P 要求的条件，且 A/C 两个 grid 早已派发完，
+  // 不存在 E2 里「等前一个 grid 派发完」的混淆。
+  printf("\n== E3 stack test: A(64KB,600us) + C(16KB,1400us) -> B(32KB) submitted at +700us ==\n");
+  {
+    cudaStream_t s1, s2, s3;
+    CUDA_CHECK(cudaStreamCreate(&s1));
+    CUDA_CHECK(cudaStreamCreate(&s2));
+    CUDA_CHECK(cudaStreamCreate(&s3));
+
+    Job ja = alloc_job(d.sms);
+    Job jc = alloc_job(d.sms);
+    Job jb = alloc_job(d.sms);
+
+    submit(ja, KID_A, d.sms, s1, 600000ULL, 0);    // 600 µs
+    submit(jc, KID_C, d.sms, s2, 1400000ULL, 0);   // 1400 µs
+    std::this_thread::sleep_for(std::chrono::microseconds(700));
+    submit(jb, KID_B, d.sms, s3, 100000ULL, 0);    // 100 µs
+
+    CUDA_CHECK(cudaDeviceSynchronize());
+    cudaStreamDestroy(s1);
+    cudaStreamDestroy(s2);
+    cudaStreamDestroy(s3);
+
+    std::vector<std::vector<Rec>> runs{collect(ja), collect(jc), collect(jb)};
+    std::vector<int> grids{d.sms, d.sms, d.sms};
+    dump_csv(runs, "out/e3.csv");
+
+    unsigned long long t0 = ~0ULL;
+    for (const auto &r : runs)
+      for (const Rec &x : r) t0 = std::min(t0, x.t);
+    auto starts = [&](size_t r, int ph) {
+      std::vector<double> v;
+      for (const Rec &x : runs[r])
+        if (((x.kid_phase >> 16) & 1u) == (unsigned)ph) v.push_back((x.t - t0) / 1000.0);
+      std::sort(v.begin(), v.end());
+      return v;
+    };
+    auto bs = starts(2, 0), ces = starts(1, 1);
+    printf("E3 A_end_last=%.1f us  C_end_last=%.1f us\n",
+           starts(0, 1).back(), ces.back());
+    if (!bs.empty()) {
+      printf("E3 B_start_first=%.1f us  B_start_last=%.1f us\n", bs.front(), bs.back());
+      bool reused = bs.front() < ces.front() - 50.0;  // 在 C 仍有 block 驻留时 B 就进来了
+      printf("E3 verdict=%s  （%s）\n", reused ? "REUSE" : "NO_REUSE",
+             reused ? "A 退出后 B 进入，低位空洞可复用"
+                    : "B 等到 C 退出才进入，未复用 A 留下的低位空洞");
+    }
+    auto tl3 = timeline(runs, grids, d);
+    verdict(tl3, 50, "E3");
+  }
+
   return 0;
 }

@@ -49,6 +49,7 @@ __global__ void probe(Rec* rec, unsigned int* slot,
 | `occ_table()` | E0：对 64 / 32 / 16 KB 各求 `N_max` 与 `AvailSMem`，打印为 `VERIFY_JSON` |
 | `run_e1()` | 单尺寸基线，返回每 SM 驻留数时间线 |
 | `run_e2()` | 双 stream 交错（A 64 KB + B 32 KB），错峰退出 |
+| E3（`main` 内联） | 决定性实验：A(64 KB, 600 µs) + C(16 KB, 1400 µs) 同时驻留 → A 先退出 → 700 µs 提交 B(32 KB)；B 在 C 仍驻留时进入即 `REUSE`，否则 `NO_REUSE` |
 | `timeline()` | 把 `Rec[]` 转成每 SM 的 `(t, Δblocks, Δbytes)` 事件流，按 1 µs 采样出 `used_bytes(t)` |
 | `verdict()` | Q1/Q2 判定，输出 CSV + 结论行 |
 
@@ -59,6 +60,7 @@ __global__ void probe(Rec* rec, unsigned int* slot,
 - **V3（E2）**：导出 `timeline.csv`（`smid,t_us,used_bytes,free_bytes,pending`）
 - **V4（Q2）**：`verdict()` 输出 `Q2=HIT|MISS`，`HIT` 时附窗口起止与当时 `free_bytes`
 - **V5（结论）**：无论 HIT/MISS，结论段必须包含第 7 节的三条局限性
+- **V6（E3）**：打印 `E3 verdict=REUSE|NO_REUSE`，并给出 `B_start_first`、`C_end_last` 作为判据；`NO_REUSE` 必须同时满足 `B_start_first ≥ C_end_first`
 
 ## 6. 运行方式（C5 · LV1）
 

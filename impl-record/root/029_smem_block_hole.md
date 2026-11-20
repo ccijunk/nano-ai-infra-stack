@@ -1,9 +1,9 @@
-# root/029 · SMEM 空闲分配探针——脚手架就绪，C5 结论待跑
+# root/029 · SMEM 空闲分配探针——E3 实测未观察到不可复用空洞
 
 - 日期：2026-11-20
 - 线：root（环境与契约之外的实测工具，载体 `demos/`）
 - 触发：issue #33「多尺寸 block 交错是否产生无法复用的 SMEM 空洞」
-- 状态：**DESIGN + 探针代码完成；宿主 `nvcc` 只做语法自检，C5 结论数据尚未产出**
+- 状态：**E0–E3 已跑出数据**；数据来自宿主 `nvcc`（`nvidia/cuda:13.0.1-devel` 镜像拉取过慢，C5 的 `docker run` 复跑待补，见「遗留」）
 
 ## 决策
 
@@ -25,26 +25,43 @@
 
 第 5 条最危险：它制造的假 HIT 看起来正是要找的现象，若不修会把结论直接钉死在错误的答案上。
 
-## 本机数据（RTX 3050 Ti，20 SM，100 KB/SM）
-
-仅供对照，**不是 C5 结论**（宿主 `nvcc -arch=sm_86` 语法自检路径）：
+## 实测（RTX 3050 Ti，20 SM，100 KB/SM，`nvcc -arch=sm_86`）
 
 ```
 VERIFY_JSON {"kid":0,"smem_b":65536,"nmax":1,"avail_b":65536}
 VERIFY_JSON {"kid":1,"smem_b":32768,"nmax":3,"avail_b":33024}
 VERIFY_JSON {"kid":2,"smem_b":16384,"nmax":5,"avail_b":19456}
 E1 frames=1482  frames_with_room_for_another=0
-E2 samples=2314
-Q2=HIT(suspect) [E2] window=1484 us  smid=0  free_peak=36864 B  used=const 65536
+E2 samples=2314  Q2=HIT(suspect) window=1484 us smid=0 free_peak=36864 B used=const 65536
+E3 A_end_last=600.1 us  C_end_last=1408.0 us
+E3 B_start_first=824.3 us  B_start_last=824.3 us
+E3 verdict=REUSE
 ```
 
-- E0 与 `floor` 上界完全一致（1 / 3 / 5），说明占用计算确实是纯除法。
-- E1 单尺寸 1482 帧内没有一帧"有空间却驻留不足"。
-- E2 出现一次窗口：SM0 空闲 36 KB、`used` 恒定 64 KB，B(32 KB) 未挤入。**这正是待测现象，但第 2 条决策使其只能算 suspect**——A 还在跑、B 可能只是没被派发到这颗 SM。
+### 结论 1：E2 的 HIT 是派发假象，不是洞
+
+逐条事件重排 `out/e2.csv` 后：**80 个 B block 全部在 t=1484 µs 之后才启动**，而 A 的 4 个 wave 在 1141–1302 µs 才派发完。1484 µs 前 B 处于 pending，SM 上确实有 36 KB 空闲——但原因是 work distributor 先把 A 的 grid 派发完，再把 B 的 block 放上去，与 SMEM 能否分配无关。证据：B 一旦开始进入，就与 A 的最后一 wave 共存（`used` 升到 96 KB），说明 36 KB 空间本来就能放下 32 KB block。
+
+→ 这正好印证第 2 条决策：`HIT` 不足以证明洞，必须加 E3。
+
+### 结论 2：E3 未观察到不可复用空洞（REUSE）
+
+构造：A(64 KB, 600 µs) 与 C(16 KB, 1400 µs) 同时驻留，A 先退出；700 µs 时提交 B(32 KB)。
+
+- A 全部退出于 600.1 µs，C 仍在 1408.0 µs 才结束；
+- B 在 **824.3 µs** 启动——此时 C 仍驻留，SM 上只剩 16 KB 在用、84 KB 空闲；
+- B 与 C 共存 ⇒ 分配器可以复用 A 腾出的区域，**不是只能在高水位之上追加**（否则 B 必须等到 1408 µs）。
+- E3 窗口内 `Q2=HIT(suspect) window=224µs` 是 A 退出到 B 到达之间的派发延迟，不是阻塞。
+
+### 边界（不得省略）
+
+1. 观测不到洞的**地址**：B 也可能落在 C 之上连续的尾部区间，因此"REUSE"证明的是"B 能进"，不是"低位洞被就地复用"。
+2. A/C 的实际放置顺序无法验证；若 C 恰好在低位，则 A 的释放天然形成连续尾部，本实验对该排列不构成挑战。
+3. 单卡 RTX 3050 Ti（CC 8.6，100 KB/SM），结论不外推到其他架构。
 
 ## 遗留
 
-- 按 C5 跑 `demos/smem_block_hole/run.sh`（`docker run`），把 Q1/Q2 写回本记录；E3/E4 仅在 Q2 复现时展开。
-- 若 Q2 长期 MISS，结论是"未观测到不可复用空洞"，并必须带上 DESIGN 第 7 节三条局限性。
+- C5 复跑：`nvidia/cuda:13.0.1-devel-ubuntu24.04` 拉取过慢（约 6 GB，未完成），`docker run demos/smem_block_hole/run.sh` 待补；补齐后本记录只追加，不改已有结论。
+- E4（更强的合并测试：两个相邻 16 KB block 同时释放后申请 32 KB）未做，留给后续 PR。
 
 本 Topic 未完成，待验证结论回填甘特图。
