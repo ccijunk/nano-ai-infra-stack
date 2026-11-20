@@ -73,6 +73,7 @@ docker run --rm --gpus all \
 ```
 
 - 不满足 C5 的替代路径：宿主直接 `nvcc` 只允许用于**语法自检**，结论数据必须来自上面的 `docker run`
+  例外：本 Topic 为一次性实验，C5 偏离经用户裁定记录于 `impl-record/root/029_smem_block_hole.md`，结论数据采用宿主 `nvcc -arch=sm_86`
 - 输出目录 `demos/smem_block_hole/out/` 已在 `.gitignore`（CSV 不入库，结论摘录进 impl-record）
 
 ## 7. 局限性（必须原样写进结论）
