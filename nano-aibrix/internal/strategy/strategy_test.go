@@ -3,6 +3,7 @@ package strategy
 import (
 	"encoding/base64"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -198,5 +199,107 @@ func TestLeastQueueAvoidsHighKVWatermark(t *testing.T) {
 	}
 	if chosen.Addr != "10.0.0.2:8000" {
 		t.Fatalf("chosen = %s, want 10.0.0.2:8000 (avoid KV watermark >= 0.85)", chosen.Addr)
+	}
+}
+
+func TestPrefixAwareHitFallbackAndReplicaWarmup(t *testing.T) {
+	s, err := Build("prefix_aware")
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := s.(ReasonRouter)
+	sharedPrefix := strings.Repeat("a", PrefixBlockSize)
+	longPrompt1 := sharedPrefix + " question 1"
+	longPrompt2 := sharedPrefix + " question 2"
+
+	pods := []PodView{
+		{Name: "p1", Addr: "10.0.0.1:8000", Metrics: map[string]float64{QueueDepthMetric: 0, KVUtilMetric: 0.2}},
+		{Name: "p2", Addr: "10.0.0.2:8000", Metrics: map[string]float64{QueueDepthMetric: 1, KVUtilMetric: 0.2}},
+	}
+	// First request misses -> picks p1 (lowest queue), warms shadow index.
+	chosen, outcome, err := router.RouteWithReason(RouteRequest{Prompt: longPrompt1}, pods)
+	if err != nil || outcome != "miss" || chosen.Addr != "10.0.0.1:8000" {
+		t.Fatalf("first route = (%s, %s, %v), want (10.0.0.1:8000, miss, nil)", chosen.Addr, outcome, err)
+	}
+
+	// Mild imbalance (diff = 1 <= 2.0): still hits p1 to preserve prefix cache.
+	pods[0].Metrics[QueueDepthMetric] = 1
+	pods[1].Metrics[QueueDepthMetric] = 0
+	chosen, outcome, err = router.RouteWithReason(RouteRequest{Prompt: longPrompt2}, pods)
+	if err != nil || outcome != "hit" || chosen.Addr != "10.0.0.1:8000" {
+		t.Fatalf("mild imbalance = (%s, %s, %v), want (10.0.0.1:8000, hit, nil)", chosen.Addr, outcome, err)
+	}
+
+	// Severe queue skew (diff = 4 > 2.0): bounded-load fallback routes to idle p2 and warms p2!
+	pods[0].Metrics[QueueDepthMetric] = 4
+	pods[1].Metrics[QueueDepthMetric] = 0
+	chosen, outcome, err = router.RouteWithReason(RouteRequest{Prompt: longPrompt2}, pods)
+	if err != nil || outcome != "fallback" || chosen.Addr != "10.0.0.2:8000" {
+		t.Fatalf("severe skew = (%s, %s, %v), want (10.0.0.2:8000, fallback, nil)", chosen.Addr, outcome, err)
+	}
+
+	// Now both p1 and p2 are in the prefix replica set; load balances across them.
+	pods[0].Metrics[QueueDepthMetric] = 3
+	pods[1].Metrics[QueueDepthMetric] = 1
+	chosen, outcome, err = router.RouteWithReason(RouteRequest{Prompt: longPrompt2}, pods)
+	if err != nil || outcome != "hit" || chosen.Addr != "10.0.0.2:8000" {
+		t.Fatalf("replica balanced hit = (%s, %s, %v), want (10.0.0.2:8000, hit, nil)", chosen.Addr, outcome, err)
+	}
+}
+
+func TestPrefixAwareKVCliffAndShortPromptAlignment(t *testing.T) {
+	s, _ := Build("prefix_aware")
+	router := s.(ReasonRouter)
+	longPrompt := strings.Repeat("b", PrefixBlockSize+10)
+
+	pods := []PodView{
+		{Name: "p1", Addr: "10.0.0.1:8000", Metrics: map[string]float64{QueueDepthMetric: 0, KVUtilMetric: 0.2}},
+		{Name: "p2", Addr: "10.0.0.2:8000", Metrics: map[string]float64{QueueDepthMetric: 1, KVUtilMetric: 0.2}},
+	}
+	_, _, _ = router.RouteWithReason(RouteRequest{Prompt: longPrompt}, pods)
+
+	// p1 hits KV watermark (0.90 >= 0.85) even with queue=0 -> fallback to healthy p2.
+	pods[0].Metrics[KVUtilMetric] = 0.90
+	pods[1].Metrics[QueueDepthMetric] = 1
+	chosen, outcome, err := router.RouteWithReason(RouteRequest{Prompt: longPrompt}, pods)
+	if err != nil || outcome != "fallback" || chosen.Addr != "10.0.0.2:8000" {
+		t.Fatalf("KV cliff = (%s, %s, %v), want (10.0.0.2:8000, fallback, nil)", chosen.Addr, outcome, err)
+	}
+
+	// Short prompt (<256 block size) never enters prefix cache -> miss -> least_queue.
+	pods[0].Metrics[KVUtilMetric] = 0.2
+	pods[0].Metrics[QueueDepthMetric] = 2
+	pods[1].Metrics[QueueDepthMetric] = 0
+	chosen, outcome, err = router.RouteWithReason(RouteRequest{Prompt: "short"}, pods)
+	if err != nil || outcome != "miss" || chosen.Addr != "10.0.0.2:8000" {
+		t.Fatalf("short prompt = (%s, %s, %v), want (10.0.0.2:8000, miss, nil)", chosen.Addr, outcome, err)
+	}
+
+	// Control group: prefix_affinity stays pinned on p1 despite diff=5 > 2.0.
+	unbounded, _ := Build("prefix_affinity")
+	pods[0].Metrics[QueueDepthMetric] = 0
+	pods[1].Metrics[QueueDepthMetric] = 1
+	_, _ = unbounded.Route(RouteRequest{Prompt: longPrompt}, pods)
+	pods[0].Metrics[QueueDepthMetric] = 5
+	pods[1].Metrics[QueueDepthMetric] = 0
+	chosenUnbounded, err := unbounded.Route(RouteRequest{Prompt: longPrompt}, pods)
+	if err != nil || chosenUnbounded.Addr != "10.0.0.1:8000" {
+		t.Fatalf("prefix_affinity = %s, want pinned 10.0.0.1:8000", chosenUnbounded.Addr)
+	}
+
+	// Continuous-batching skew: queue_depth == 0 on both pods, but p1 has running_batch=8 vs p2=0 -> fallback.
+	pods[0].Metrics[QueueDepthMetric] = 0
+	pods[0].Metrics[RunningBatchMetric] = 8
+	pods[1].Metrics[QueueDepthMetric] = 0
+	pods[1].Metrics[RunningBatchMetric] = 0
+	sBatch, _ := Build("prefix_aware")
+	rb := sBatch.(ReasonRouter)
+	_, _, _ = rb.RouteWithReason(RouteRequest{Prompt: longPrompt}, []PodView{
+		{Name: "p1", Addr: "10.0.0.1:8000", Metrics: map[string]float64{QueueDepthMetric: 0, RunningBatchMetric: 0}},
+		{Name: "p2", Addr: "10.0.0.2:8000", Metrics: map[string]float64{QueueDepthMetric: 0, RunningBatchMetric: 1}},
+	})
+	chosenBatch, outcomeBatch, err := rb.RouteWithReason(RouteRequest{Prompt: longPrompt}, pods)
+	if err != nil || outcomeBatch != "fallback" || chosenBatch.Addr != "10.0.0.2:8000" {
+		t.Fatalf("running_batch skew = (%s, %s, %v), want (10.0.0.2:8000, fallback, nil)", chosenBatch.Addr, outcomeBatch, err)
 	}
 }

@@ -635,3 +635,41 @@ func TestSSEPreStream503Failover(t *testing.T) {
 		t.Fatalf("failover SSE failed: status=%d body=%q", resp.StatusCode, string(b))
 	}
 }
+
+func TestGatewayPrefixRoutingMetrics(t *testing.T) {
+	shared := strings.Repeat("x", strategy.PrefixBlockSize)
+	p := &fakePool{pods: []strategy.PodView{
+		{Name: "p1", Addr: "", Metrics: map[string]float64{strategy.QueueDepthMetric: 0, strategy.KVUtilMetric: 0.1}},
+		{Name: "p2", Addr: "", Metrics: map[string]float64{strategy.QueueDepthMetric: 1, strategy.KVUtilMetric: 0.1}},
+	}}
+	c := spawnEngines(t, nil, nil)
+	p.pods[0].Addr = c.addrs[0]
+	p.pods[1].Addr = c.addrs[1]
+
+	srv, err := NewWithPool(p, "prefix_aware", prometheus.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	// 1) miss on p1
+	body(post(ts, fmt.Sprintf(`{"model":"nano-model","prompt":%q}`, shared+"1"), nil))
+	// 2) hit on p1
+	body(post(ts, fmt.Sprintf(`{"model":"nano-model","prompt":%q}`, shared+"2"), nil))
+	// 3) skew triggers fallback to p2
+	p.pods[0].Metrics[strategy.QueueDepthMetric] = 5
+	p.pods[1].Metrics[strategy.QueueDepthMetric] = 0
+	body(post(ts, fmt.Sprintf(`{"model":"nano-model","prompt":%q}`, shared+"3"), nil))
+
+	snap := metrics.Parse(routedCountsRaw(t, ts))
+	got := map[string]float64{}
+	for _, s := range snap["nano_gateway_prefix_routing_total"] {
+		if outcome, ok := s.Get("outcome"); ok {
+			got[outcome] = s.Value
+		}
+	}
+	if got["miss"] != 1 || got["hit"] != 1 || got["fallback"] != 1 {
+		t.Fatalf("prefix_routing_total = %v, want miss=1 hit=1 fallback=1", got)
+	}
+}

@@ -87,6 +87,7 @@ type Server struct {
 	reg           *prometheus.Registry
 	routed        *prometheus.CounterVec
 	failover      *prometheus.CounterVec
+	prefixRouting *prometheus.CounterVec
 	noUpstream    prometheus.Counter
 	activeStreams prometheus.Gauge
 }
@@ -140,6 +141,10 @@ func NewWithOptions(p pool.Provider, strategyName string, reg *prometheus.Regist
 			Name: "nano_gateway_failover_total",
 			Help: "Attempts that failed (connect error or 503) and moved to the next pod.",
 		}, []string{"strategy", "pod"}),
+		prefixRouting: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "nano_gateway_prefix_routing_total",
+			Help: "Prefix-aware routing outcomes (hit/fallback/miss).",
+		}, []string{"strategy", "outcome"}),
 		noUpstream: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "nano_gateway_no_upstream_total",
 			Help: "Completions requests that found no ready pod and ended 502 gateway_unreachable (scale-from-zero demand signal, platform/008).",
@@ -149,7 +154,7 @@ func NewWithOptions(p pool.Provider, strategyName string, reg *prometheus.Regist
 			Help: "Currently open streaming SSE completion responses.",
 		}),
 	}
-	reg.MustRegister(srv.routed, srv.failover, srv.noUpstream, srv.activeStreams)
+	reg.MustRegister(srv.routed, srv.failover, srv.prefixRouting, srv.noUpstream, srv.activeStreams)
 	// Issue #2: if the provider reports pod exits (informer), evict the pod's
 	// routed/failover series on exit — DeleteLabelValues removes the time
 	// series from the exposition and shrinks the in-process map (safe against
@@ -178,13 +183,27 @@ func (s *Server) Handler() http.Handler {
 
 // routeOrder = strategy's choice first, then the remaining pods in snapshot
 // order (Python-parity _route_order).
-func (s *Server) routeOrder(model string, header http.Header) []strategy.PodView {
+func (s *Server) routeOrder(model, prompt string, header http.Header) []strategy.PodView {
 	pods := s.pool.Pods()
-	chosen, err := s.strategy.Route(strategy.RouteRequest{
+	rr := strategy.RouteRequest{
 		RequestID: requestID(),
 		Model:     model,
+		Prompt:    prompt,
 		Header:    header,
-	}, pods)
+	}
+	var (
+		chosen strategy.PodView
+		err    error
+	)
+	if reasoner, ok := s.strategy.(strategy.ReasonRouter); ok {
+		var outcome string
+		chosen, outcome, err = reasoner.RouteWithReason(rr, pods)
+		if err == nil && outcome != "" {
+			s.prefixRouting.WithLabelValues(s.strategyName, outcome).Inc()
+		}
+	} else {
+		chosen, err = s.strategy.Route(rr, pods)
+	}
 	if err != nil {
 		return nil // no ready pods → caller answers 502
 	}
@@ -220,8 +239,9 @@ func (s *Server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 	if v, present := obj["model"]; present && v != nil {
 		model = fmt.Sprint(v)
 	}
+	prompt, _ := obj["prompt"].(string)
 
-	order := s.routeOrder(model, r.Header)
+	order := s.routeOrder(model, prompt, r.Header)
 	if len(order) == 0 {
 		// ErrNoReadyPod: no forward attempt happens (routed/failover stay
 		// silent by design) — this counter is the only demand evidence for

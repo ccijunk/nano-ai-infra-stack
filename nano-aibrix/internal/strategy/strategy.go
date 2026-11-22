@@ -29,7 +29,15 @@ type PodView struct {
 type RouteRequest struct {
 	RequestID string
 	Model     string
+	Prompt    string
 	Header    http.Header
+}
+
+// ReasonRouter is an optional extension of Strategy that reports why a target
+// was chosen (e.g. "hit", "fallback", "miss") for gateway observability.
+type ReasonRouter interface {
+	Strategy
+	RouteWithReason(req RouteRequest, pods []PodView) (PodView, string, error)
 }
 
 // ErrNoReadyPod is returned by every strategy on an empty pod list.
@@ -46,13 +54,18 @@ const (
 	HeaderSessionID  = "x-session-id"
 	HeaderSessionKey = "x-aibrix-session-key"
 
-	QueueDepthMetric = "nano_queue_depth"
-	KVUtilMetric     = "nano_kv_cache_utilization"
+	QueueDepthMetric   = "nano_queue_depth"
+	RunningBatchMetric = "nano_running_batch"
+	KVUtilMetric       = "nano_kv_cache_utilization"
 
 	// Issue #35: pods at or above KVWatermark risk preemption recomputation;
 	// least_queue adds KVPenalty so near-cliff pods yield to healthy pods.
 	KVWatermark = 0.85
 	KVPenalty   = 1000.0
+
+	// Issue #36: block-aligned prefix size matching nano-vllm kvcache_block_size=256.
+	PrefixBlockSize                = 256
+	DefaultQueueImbalanceThreshold = 2.0
 )
 
 var (
