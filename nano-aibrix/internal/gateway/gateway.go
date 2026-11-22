@@ -21,7 +21,9 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +31,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -42,22 +45,26 @@ const (
 	completionsPath = "/v1/completions"
 	modelsPath      = "/v1/models"
 
-	forwardTimeout = 30 * time.Second // completion forward (Python _FORWARD_TIMEOUT)
+	// DefaultStreamIdleTimeout bounds silence between upstream chunks (or the
+	// non-streaming body read), replacing a fixed whole-request timeout that
+	// would kill long-running SSE generations prematurely.
+	DefaultStreamIdleTimeout = 30 * time.Second
 
 	// Issue #1: Client.Timeout alone is a whole-exchange budget — a black-holed
 	// IP (SYN dropped: pod deleted, stale CNI route, node lost) burns the entire
 	// 30s in the dial phase before failover can run, and a hung engine that
 	// accepts TCP but never writes response bytes does the same. Decompose the
-	// budget per phase (dial / response headers / total):
+	// budget per phase (dial / response headers / per-frame idle):
 	//   - dial 2s: black hole fails fast → failover at ~2s instead of ~30s.
-	//     Anchors: aibrix Envoy connect_timeout 6s (config/gateway/gateway.yaml:144,
-	//     Envoy default 5s); in-cluster healthy connect is sub-ms (RTT-band ×1000
-	//     margin) — fp cost under congestion is one extra attempt, fn cost is a
-	//     30s hang per request, so bias toward fail-fast (asymmetric cost).
 	//   - header 25s: catches the accept-but-never-respond failure mode.
 	dialTimeout   = 2 * time.Second
 	headerTimeout = 25 * time.Second
 )
+
+// Options configures optional gateway behavior.
+type Options struct {
+	StreamIdleTimeout time.Duration
+}
 
 // forwardTransport phases the request budget: DefaultTransport's dialer is 30s
 // (== the whole request budget) and ResponseHeaderTimeout is 0 (unlimited) —
@@ -71,15 +78,17 @@ func forwardTransport() *http.Transport {
 
 // Server wires a pod Provider + Strategy + self-metrics into HTTP handlers.
 type Server struct {
-	pool         pool.Provider
-	strategy     strategy.Strategy
-	strategyName string
-	client       *http.Client
+	pool              pool.Provider
+	strategy          strategy.Strategy
+	strategyName      string
+	client            *http.Client
+	streamIdleTimeout time.Duration
 
-	reg        *prometheus.Registry
-	routed     *prometheus.CounterVec
-	failover   *prometheus.CounterVec
-	noUpstream prometheus.Counter
+	reg           *prometheus.Registry
+	routed        *prometheus.CounterVec
+	failover      *prometheus.CounterVec
+	noUpstream    prometheus.Counter
+	activeStreams prometheus.Gauge
 }
 
 // New builds a Server with its own Prometheus registry (Python-parity: one
@@ -98,20 +107,28 @@ func NewWithRegistry(engineAddrs []string, strategyName string, reg *prometheus.
 	return NewWithPool(p, strategyName, reg)
 }
 
-// NewWithPool builds a Server over a caller-supplied Provider — the seam the
-// phase-3 informer provider plugs into (§2.2 B ruling) and tests use to fake
-// pool states the static provider cannot express (e.g. zero ready pods).
+// NewWithPool builds a Server over a caller-supplied Provider with default options.
 func NewWithPool(p pool.Provider, strategyName string, reg *prometheus.Registry) (*Server, error) {
+	return NewWithOptions(p, strategyName, reg, Options{})
+}
+
+// NewWithOptions builds a Server over a caller-supplied Provider and Options.
+func NewWithOptions(p pool.Provider, strategyName string, reg *prometheus.Registry, opts Options) (*Server, error) {
 	s, err := strategy.Build(strategyName)
 	if err != nil {
 		return nil, err
 	}
+	idle := opts.StreamIdleTimeout
+	if idle <= 0 {
+		idle = DefaultStreamIdleTimeout
+	}
 	srv := &Server{
-		pool:         p,
-		strategy:     s,
-		strategyName: strategyName,
-		client:       &http.Client{Timeout: forwardTimeout, Transport: forwardTransport()},
-		reg:          reg,
+		pool:              p,
+		strategy:          s,
+		strategyName:      strategyName,
+		client:            &http.Client{Timeout: 0, Transport: forwardTransport()},
+		streamIdleTimeout: idle,
+		reg:               reg,
 		routed: prometheus.NewCounterVec(prometheus.CounterOpts{
 			// client_golang v1.24 exposition is WYSIWYG (no auto _total suffix);
 			// the _total is written explicitly to keep the C2/B3 contract names
@@ -127,8 +144,12 @@ func NewWithPool(p pool.Provider, strategyName string, reg *prometheus.Registry)
 			Name: "nano_gateway_no_upstream_total",
 			Help: "Completions requests that found no ready pod and ended 502 gateway_unreachable (scale-from-zero demand signal, platform/008).",
 		}),
+		activeStreams: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "nano_gateway_active_streams",
+			Help: "Currently open streaming SSE completion responses.",
+		}),
 	}
-	reg.MustRegister(srv.routed, srv.failover, srv.noUpstream)
+	reg.MustRegister(srv.routed, srv.failover, srv.noUpstream, srv.activeStreams)
 	// Issue #2: if the provider reports pod exits (informer), evict the pod's
 	// routed/failover series on exit — DeleteLabelValues removes the time
 	// series from the exposition and shrinks the in-process map (safe against
@@ -216,15 +237,27 @@ func (s *Server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 	var lastBody []byte
 	var lastCT string
 	for i, pod := range order {
+		if r.Context().Err() != nil {
+			return
+		}
 		s.routed.WithLabelValues(s.strategyName, pod.Addr).Inc()
-		upstream, err := s.client.Post("http://"+pod.Addr+completionsPath, "application/json", bytes.NewReader(body))
-		if err != nil {
+		reqCtx, cancelReq := context.WithCancel(r.Context())
+		idleTimer := time.AfterFunc(s.streamIdleTimeout, cancelReq)
+		upReq, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://"+pod.Addr+completionsPath, bytes.NewReader(body))
+		if reqErr != nil {
+			idleTimer.Stop()
+			cancelReq()
 			s.failover.WithLabelValues(s.strategyName, pod.Addr).Inc()
 			continue
 		}
-		respBody, readErr := io.ReadAll(upstream.Body)
-		upstream.Body.Close()
-		if readErr != nil {
+		upReq.Header.Set("Content-Type", "application/json")
+		upstream, err := s.client.Do(upReq)
+		if err != nil {
+			idleTimer.Stop()
+			cancelReq()
+			if r.Context().Err() != nil {
+				return
+			}
 			s.failover.WithLabelValues(s.strategyName, pod.Addr).Inc()
 			continue
 		}
@@ -232,8 +265,27 @@ func (s *Server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 		if upstream.StatusCode == http.StatusServiceUnavailable && i < len(order)-1 {
 			// engine_overloaded → try the next pod; remember this error for the
 			// all-503 passthrough (C2 H2)
+			respBody, _ := io.ReadAll(upstream.Body)
+			upstream.Body.Close()
+			idleTimer.Stop()
+			cancelReq()
 			s.failover.WithLabelValues(s.strategyName, pod.Addr).Inc()
 			lastStatus, lastBody, lastCT = upstream.StatusCode, respBody, ct
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(ct), "text/event-stream") {
+			s.streamSSE(w, upstream, ct, idleTimer, cancelReq)
+			return
+		}
+		respBody, readErr := io.ReadAll(upstream.Body)
+		upstream.Body.Close()
+		idleTimer.Stop()
+		cancelReq()
+		if readErr != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			s.failover.WithLabelValues(s.strategyName, pod.Addr).Inc()
 			continue
 		}
 		passthrough(w, upstream.StatusCode, ct, respBody)
@@ -245,6 +297,41 @@ func (s *Server) handleCompletions(w http.ResponseWriter, r *http.Request) {
 	}
 	writeError(w, http.StatusBadGateway,
 		fmt.Sprintf("All %d engine(s) unreachable.", len(order)), "api_error", "", "gateway_unreachable")
+}
+
+func (s *Server) streamSSE(w http.ResponseWriter, upstream *http.Response, ct string, idleTimer *time.Timer, cancelReq context.CancelFunc) {
+	defer upstream.Body.Close()
+	defer idleTimer.Stop()
+	defer cancelReq()
+
+	s.activeStreams.Inc()
+	defer s.activeStreams.Dec()
+
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(upstream.StatusCode)
+	fl, canFlush := w.(http.Flusher)
+	if canFlush {
+		fl.Flush()
+	}
+
+	reader := bufio.NewReader(upstream.Body)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			idleTimer.Reset(s.streamIdleTimeout)
+			if _, werr := w.Write(line); werr != nil {
+				return
+			}
+			if canFlush {
+				fl.Flush()
+			}
+		}
+		if readErr != nil {
+			return
+		}
+	}
 }
 
 func (s *Server) handleModels(w http.ResponseWriter, _ *http.Request) {

@@ -129,3 +129,29 @@ func PromDemand(url string, window time.Duration) (func() (bool, error), error) 
 		return ok && len(vec) > 0, nil
 	}, nil
 }
+
+// PromActiveGuard builds the ActiveStreamGuard probe: returns true whenever
+// max(nano_running_batch{model=...}) > 0 or sum(nano_gateway_active_streams) > 0.
+func PromActiveGuard(url, modelName string) (func() (bool, error), error) {
+	src, err := NewPromSource(url, modelName)
+	if err != nil {
+		return nil, err
+	}
+	sel := fmt.Sprintf(`{model=%q}`, modelName)
+	qBatch := "max(nano_running_batch" + sel + ")"
+	qStreams := "sum(nano_gateway_active_streams)"
+	return func() (bool, error) {
+		b, err := src.query(qBatch)
+		if err != nil {
+			return false, err
+		}
+		if b > 0 {
+			return true, nil
+		}
+		st, err := src.query(qStreams)
+		if err != nil {
+			return false, err
+		}
+		return st > 0, nil
+	}, nil
+}

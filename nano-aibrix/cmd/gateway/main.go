@@ -57,11 +57,16 @@ func main() {
 	strategyName := flag.String("strategy", envOr("NANO_STRATEGY", "round_robin"), "routing strategy name")
 	host := flag.String("host", "0.0.0.0", "listen host")
 	port := flag.Int("port", 8000, "listen port")
+	streamIdleTimeout := flag.Duration("stream-idle-timeout", gateway.DefaultStreamIdleTimeout,
+		"per-frame idle timeout for upstream responses and SSE streams")
 	flag.Parse()
 
 	if *printVersion {
 		fmt.Println("nano-aibrix gateway", version)
 		return
+	}
+	if *streamIdleTimeout <= 0 {
+		log.Fatalf("--stream-idle-timeout must be > 0, got %v", *streamIdleTimeout)
 	}
 	if err := validateSourceFlags(*engines, *model); err != nil {
 		log.Fatal(err)
@@ -88,14 +93,22 @@ func main() {
 		if perr != nil {
 			log.Fatal(perr)
 		}
-		gw, err = gateway.NewWithPool(prov, *strategyName, prometheus.NewRegistry())
+		gw, err = gateway.NewWithOptions(prov, *strategyName, prometheus.NewRegistry(), gateway.Options{
+			StreamIdleTimeout: *streamIdleTimeout,
+		})
 		srcDescr = fmt.Sprintf("informer(%s=%s, port=%d)", pool.ModelLabelName, *model, *enginePort)
 	default:
 		addrs, perr := pool.ParseAddrs(*engines)
 		if perr != nil {
 			log.Fatal(perr)
 		}
-		gw, err = gateway.New(addrs, *strategyName)
+		prov, perr := pool.NewStatic(addrs)
+		if perr != nil {
+			log.Fatal(perr)
+		}
+		gw, err = gateway.NewWithOptions(prov, *strategyName, prometheus.NewRegistry(), gateway.Options{
+			StreamIdleTimeout: *streamIdleTimeout,
+		})
 		srcDescr = fmt.Sprintf("static(%v)", addrs)
 	}
 	if err != nil {

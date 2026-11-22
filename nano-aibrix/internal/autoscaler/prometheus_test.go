@@ -140,3 +140,31 @@ func TestPromDemand(t *testing.T) {
 		t.Fatalf("demand = (%v, %v), want (false, nil)", got2, err)
 	}
 }
+
+func TestPromActiveGuard(t *testing.T) {
+	ts, queries := newPromStub(t, `[{"value":[1750000000,"2"]}]`)
+	guard, err := PromActiveGuard(ts.URL, "nano-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := guard()
+	if err != nil || !active {
+		t.Fatalf("guard = (%v, %v), want (true, nil)", active, err)
+	}
+	if len(*queries) != 1 || (*queries)[0] != `max(nano_running_batch{model="nano-model"})` {
+		t.Fatalf("queries = %v", *queries)
+	}
+
+	ts2, queries2 := newPromStub(t, `[]`)
+	guard2, err := PromActiveGuard(ts2.URL, "nano-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	active2, err := guard2()
+	if err != nil || active2 {
+		t.Fatalf("guard2 = (%v, %v), want (false, nil)", active2, err)
+	}
+	if len(*queries2) != 2 || (*queries2)[1] != `sum(nano_gateway_active_streams)` {
+		t.Fatalf("queries2 = %v", *queries2)
+	}
+}

@@ -33,6 +33,10 @@ type MetricsSnapshot struct {
 	// instant fields above. Zero in hpa mode (PromSource fills both).
 	QueueDepthStable    float64
 	KVUtilizationStable float64
+
+	// Optional active-work signals checked by ActiveStreamGuard (C2 v1.3 SSE).
+	RunningBatch  float64
+	ActiveStreams float64
 }
 
 // HPAReplicas computes ceil(current * metric / target), the standard HPA

@@ -48,6 +48,28 @@ type DownscaleGuard interface {
 	AllowDownscale(snap MetricsSnapshot) bool
 }
 
+// ActiveStreamGuard vetoes scale-down while any engine batch or open SSE
+// stream is active (C2 v1.3), preventing scale-to-zero from killing in-flight
+// long-running responses when queue_depth == 0.
+type ActiveStreamGuard struct {
+	Probe func() (bool, error)
+}
+
+// AllowDownscale returns false when RunningBatch > 0, ActiveStreams > 0, or
+// the live Probe reports active work (failing closed on probe errors).
+func (g ActiveStreamGuard) AllowDownscale(snap MetricsSnapshot) bool {
+	if snap.RunningBatch > 0 || snap.ActiveStreams > 0 {
+		return false
+	}
+	if g.Probe != nil {
+		active, err := g.Probe()
+		if err != nil || active {
+			return false
+		}
+	}
+	return true
+}
+
 // sample is one recommendation feeding the stabilization ring.
 type sample struct {
 	at time.Time

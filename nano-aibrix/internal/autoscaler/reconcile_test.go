@@ -345,3 +345,56 @@ func TestReconcilerRunWakeTriggersSync(t *testing.T) {
 		t.Fatalf("first write = %d, want 3 (scale_up on the wake-triggered round)", first)
 	}
 }
+
+func TestActiveStreamGuardVetoesAndReleases(t *testing.T) {
+	src := &fakeSource{snap: MetricsSnapshot{QueueDepth: 2, KVUtilization: 0, RunningBatch: 1}}
+	sc := &fakeScaler{cur: 1}
+	r := NewReconciler(testPolicy, 30*time.Second, src, sc)
+	r.Guard = ActiveStreamGuard{}
+
+	t0 := time.Now()
+	if out, err := r.Reconcile(t0); err != nil || out.Reason != "hold" {
+		t.Fatalf("t0 (seed window) = (%+v, %v), want hold", out, err)
+	}
+
+	// Queue drains to 0, but window is still warm at t0+1s -> hold.
+	src.snap.QueueDepth = 0
+	out, err := r.Reconcile(t0.Add(1 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Wrote || out.Reason != "hold" {
+		t.Fatalf("t0+1s = %+v, want hold while window warm", out)
+	}
+
+	// Past stabilization window, RunningBatch > 0 must veto scale-to-zero.
+	out, err = r.Reconcile(t0.Add(32 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Wrote || out.Reason != "downscale_veto" || sc.cur != 1 {
+		t.Fatalf("t0+32s (RunningBatch=1) = %+v, want downscale_veto", out)
+	}
+
+	// ActiveStreams > 0 via Probe also vetoes even if RunningBatch == 0.
+	src.snap.RunningBatch = 0
+	probeActive := true
+	r.Guard = ActiveStreamGuard{Probe: func() (bool, error) { return probeActive, nil }}
+	out, err = r.Reconcile(t0.Add(35 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Wrote || out.Reason != "downscale_veto" || sc.cur != 1 {
+		t.Fatalf("t0+35s (Probe=true) = %+v, want downscale_veto", out)
+	}
+
+	// Once active work finishes, scale-to-zero proceeds.
+	probeActive = false
+	out, err = r.Reconcile(t0.Add(40 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Wrote || out.Applied != 0 || out.Reason != "scale_down_window" {
+		t.Fatalf("t0+40s (idle) = %+v, want scale_down_window to 0", out)
+	}
+}

@@ -4,6 +4,8 @@
 package gateway
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -456,5 +459,179 @@ func TestNoUpstreamUntouchedOnSuccess(t *testing.T) {
 	up, ok := snap["nano_gateway_no_upstream_total"]
 	if !ok || len(up) != 1 || up[0].Value != 0 {
 		t.Fatalf("nano_gateway_no_upstream_total = %v, want one series at 0", up)
+	}
+}
+
+// ---- C2 v1.3 · SSE streaming, idle timeout, abort propagation -----------
+
+func newGatewayWithOptions(t *testing.T, addrs []string, strategyName string, opts Options) (*Server, *httptest.Server) {
+	t.Helper()
+	pods := make([]strategy.PodView, len(addrs))
+	for i, a := range addrs {
+		pods[i] = strategy.PodView{Name: a, Addr: a}
+	}
+	srv, err := NewWithOptions(&fakePool{pods: pods}, strategyName, prometheus.NewRegistry(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return srv, ts
+}
+
+func TestSSEStreamingNoBufferAndLongDuration(t *testing.T) {
+	// Upstream emits frame 1, then waits on releaseFrame2 while also sleeping
+	// 70ms total (> StreamIdleTimeout 60ms) across frames: proves both zero
+	// buffering (frame 1 arrives before frame 2 is even sent) and per-frame
+	// idle timer reset.
+	releaseFrame2 := make(chan struct{})
+	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		fl := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"id\":\"cmpl-1\",\"choices\":[{\"index\":0,\"text\":\"a\",\"finish_reason\":null}]}\n\n")
+		fl.Flush()
+		<-releaseFrame2
+		time.Sleep(35 * time.Millisecond)
+		fmt.Fprint(w, "data: {\"id\":\"cmpl-1\",\"choices\":[{\"index\":0,\"text\":\"b\",\"finish_reason\":\"length\"}]}\n\n")
+		fl.Flush()
+		time.Sleep(35 * time.Millisecond)
+		fmt.Fprint(w, "data: [DONE]\n\n")
+		fl.Flush()
+	}))
+	t.Cleanup(sseSrv.Close)
+
+	addr := strings.TrimPrefix(sseSrv.URL, "http://")
+	_, gw := newGatewayWithOptions(t, []string{addr}, "round_robin", Options{StreamIdleTimeout: 60 * time.Millisecond})
+
+	resp, err := http.Post(gw.URL+"/v1/completions", "application/json",
+		strings.NewReader(`{"model":"nano-model","prompt":"hi","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("status=%d ct=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
+	br := bufio.NewReader(resp.Body)
+	firstLine, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(firstLine, `"text":"a"`) {
+		t.Fatalf("unexpected first line: %q", firstLine)
+	}
+
+	// While stream is still open (before frame 2 is released), active_streams must be 1.
+	snap := metrics.Parse(routedCountsRaw(t, gw))
+	if got := snap["nano_gateway_active_streams"][0].Value; got != 1 {
+		t.Fatalf("nano_gateway_active_streams while open = %v, want 1", got)
+	}
+
+	close(releaseFrame2)
+	rest, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rest), "data: [DONE]") {
+		t.Fatalf("stream truncated before [DONE]: %q", string(rest))
+	}
+	// After stream closes, gauge returns to 0.
+	snapAfter := metrics.Parse(routedCountsRaw(t, gw))
+	if got := snapAfter["nano_gateway_active_streams"][0].Value; got != 0 {
+		t.Fatalf("nano_gateway_active_streams after close = %v, want 0", got)
+	}
+}
+
+func TestSSEIdleTimeoutKillsStalledUpstream(t *testing.T) {
+	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"id\":\"cmpl-1\"}\n\n")
+		fl.Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(stalled.Close)
+
+	addr := strings.TrimPrefix(stalled.URL, "http://")
+	_, gw := newGatewayWithOptions(t, []string{addr}, "round_robin", Options{StreamIdleTimeout: 60 * time.Millisecond})
+
+	t0 := time.Now()
+	resp, err := http.Post(gw.URL+"/v1/completions", "application/json",
+		strings.NewReader(`{"model":"nano-model","prompt":"hi","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.ReadAll(resp.Body)
+	elapsed := time.Since(t0)
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("stalled stream took %v, expected idle timeout ~60ms", elapsed)
+	}
+}
+
+func TestSSEClientDisconnectPropagatesToUpstream(t *testing.T) {
+	upstreamCancelled := make(chan struct{}, 1)
+	sseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"chunk\":1}\n\n")
+		fl.Flush()
+		<-r.Context().Done()
+		select {
+		case upstreamCancelled <- struct{}{}:
+		default:
+		}
+	}))
+	t.Cleanup(sseSrv.Close)
+
+	addr := strings.TrimPrefix(sseSrv.URL, "http://")
+	_, gw := newGatewayWithOptions(t, []string{addr}, "round_robin", Options{StreamIdleTimeout: 5 * time.Second})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, gw.URL+"/v1/completions",
+		strings.NewReader(`{"model":"nano-model","prompt":"hi","stream":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(resp.Body)
+	if _, err := br.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	resp.Body.Close()
+
+	select {
+	case <-upstreamCancelled:
+	case <-time.After(1 * time.Second):
+		t.Fatal("upstream did not observe client disconnect")
+	}
+}
+
+func TestSSEPreStream503Failover(t *testing.T) {
+	busy := &stubEngine{overload: true}
+	healthySSE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/metrics":
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+			fmt.Fprint(w, "# TYPE nano_queue_depth gauge\nnano_queue_depth{engine=\"stub\"} 0\n")
+		case "/v1/completions":
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"ok\":true}\n\ndata: [DONE]\n\n")
+		}
+	}))
+	t.Cleanup(healthySSE.Close)
+	busySrv := httptest.NewServer(busy)
+	t.Cleanup(busySrv.Close)
+
+	addrs := []string{strings.TrimPrefix(busySrv.URL, "http://"), strings.TrimPrefix(healthySSE.URL, "http://")}
+	_, gw := newGateway(t, addrs, "round_robin")
+
+	resp := post(gw, `{"model":"nano-model","prompt":"hi","stream":true}`, nil)
+	b := body(resp)
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "data: [DONE]") {
+		t.Fatalf("failover SSE failed: status=%d body=%q", resp.StatusCode, string(b))
 	}
 }

@@ -50,6 +50,8 @@ func main() {
 	downTolerance := flag.Float64("down-tolerance", 0.1, "KPA: scale-down tolerance band (aibrix context.go:111)")
 	stableWindow := flag.Duration("stable-window", autoscaler.DefaultStableWindow,
 		"KPA: stable-track averaging window (aibrix client.go:28)")
+	guardActiveStreams := flag.Bool("guard-active-streams", true,
+		"veto scale-down while running_batch or active SSE streams > 0 (C2 v1.3)")
 	flag.Parse()
 
 	if *printVersion {
@@ -115,7 +117,13 @@ func main() {
 		TargetKVUtilization: *targetKV,
 	}, *stabilization, src, autoscaler.NewScaleClient(cs, *namespace, *target))
 	r.Demand = demand     // scale-from-zero floor (platform/008 ②)
-	r.Guard = nil         // hit-ratio veto: queue-only run (platform/008 ③)
+	if *guardActiveStreams {
+		activeProbe, err := autoscaler.PromActiveGuard(*promURL, *model)
+		if err != nil {
+			log.Fatal(err)
+		}
+		r.Guard = autoscaler.ActiveStreamGuard{Probe: activeProbe}
+	}
 	r.Wake = wake.C()     // informer events trigger reconcile (PLAN L162)
 	r.KPA = kpaCfg        // nil = hpa trunk, set = kpa dual-track (validated above)
 
