@@ -1,19 +1,19 @@
 # C2 · server 契约（OpenAI 兼容 API + /metrics）
 
-状态：**已冻结 sign-off（2026-10-03，root/011）**（DESIGN 2026-10-02；v1.1 按 OpenAI 协议审查修订；v1.2 新增 Responses 演进预留钩子）｜实现方：T3（nano-vllm）、T4（mini-sglang）｜消费者：T5（网关/autoscaler）、demos/ 压测
-参照对齐：OpenAI API v1（completions 子集）；字段默认值以生产实现为证据锚点——repos/vllm `vllm/entrypoints/openai/completion/protocol.py:61,64,281-282`（max_tokens=16、seed、temperature/top_p→1.0）、`vllm/entrypoints/serve/engine/protocol.py:79-83`（ErrorInfo: message/type/param/code）。
+状态：**v1.3（2026-11-22，root/029：新增流式 SSE `stream: bool` 与断连中止语义）**（v1.2 sign-off 2026-10-03，root/011）｜实现方：T3（nano-vllm）、T4（mini-sglang）｜消费者：T5（网关/autoscaler）、demos/ 压测
+参照对齐：OpenAI API v1（completions 子集）；字段默认值与流式响应体以生产实现为证据锚点——repos/vllm `vllm/entrypoints/openai/completion/protocol.py:61,64,281-282,730-765`、`serving.py:505-625`、`vllm/entrypoints/serve/engine/protocol.py:79-83`（ErrorInfo: message/type/param/code）。
 指标命名自定 `nano_*` 前缀（生产 AIBrix 消费 vllm/sglang 的 Prometheus 指标，同构思路）。
 
 ## 端点
 
 | 方法/路径 | 语义 |
 |---|---|
-| `POST /v1/completions` | 补全生成（见请求/响应） |
+| `POST /v1/completions` | 补全生成（支持 `stream=false` 整包 JSON 与 `stream=true` SSE） |
 | `GET /v1/models` | 模型列表（见响应 schema） |
 | `GET /health` | 200 `{"status":"ok"}`；就绪判定由实现方定义 |
 | `GET /metrics` | Prometheus text format 0.0.4 |
 
-非目标：`/v1/chat/completions`（chat 模板）、**`/v1/responses`**（OpenAI 2025+ 有状态继任方向，vllm 已实现——但其 item 结构/`previous_response_id`/`store` 会话状态预设 message 模板与有状态服务端，与 nano 无模板模型及 T5 无状态路由目标不匹配，见 root/010；演进预留见「演进预留」节）、流式 SSE、logprobs、工具调用。demos/ 压测只用 completions。
+非目标：`/v1/chat/completions`（chat 模板）、**`/v1/responses`**（OpenAI 2025+ 有状态继任方向，vllm 已实现——但其 item 结构/`previous_response_id`/`store` 会话状态预设 message 模板与有状态服务端，与 nano 无模板模型及 T5 无状态路由目标不匹配，见 root/010；演进预留见「演进预留」节）、logprobs、工具调用。
 
 ## POST /v1/completions
 
@@ -26,11 +26,12 @@
   "max_tokens": 16,                 // 可选；int 1..256（nano 上限，见差异点），默认 16
   "temperature": 1.0,               // 可选；0..2，默认 1.0（对齐 OpenAI；greedy 显式传 0）
   "top_p": 1.0,                     // 可选；0..1，默认 1.0
-  "seed": 42                        // 可选；int；同 seed 同输出 = 跨引擎一致性验证依据
+  "seed": 42,                       // 可选；int；同 seed 同输出 = 跨引擎一致性验证依据
+  "stream": false                   // 可选；bool，默认 false；true → text/event-stream SSE
 }
 ```
 
-响应 200：
+响应 200（`stream=false`，默认）：
 
 ```json
 {
@@ -40,6 +41,29 @@
   "usage": {"prompt_tokens": 3, "completion_tokens": 16, "total_tokens": 19}
 }
 ```
+
+### 流式响应（`stream=true`，v1.3 新增）
+
+- **流前校验与过载拒绝**：`400`/`404`/`422`/`503` 均在开启流式响应前以标准 JSON `error_body` 返回（保证网关对 `503 engine_overloaded` 的 failover 语义在流式与非流式下完全一致）。
+- **响应头**：`200 OK`，`Content-Type: text/event-stream; charset=utf-8`，`Cache-Control: no-cache`，`X-Accel-Buffering: no`。
+- **分帧格式**（所有帧共享同一次请求的 `id`、`created`、`model`）：
+  1. 增量 token 帧（`finish_reason` 为 `null`）：
+     ```text
+     data: {"id":"cmpl-<uuid>","object":"text_completion","created":1234567890,"model":"nano-model","choices":[{"index":0,"text":"<delta>","finish_reason":null}]}
+
+     ```
+  2. 末 token 结束帧（携带 `"length"` 或 `"stop"`）：
+     ```text
+     data: {"id":"cmpl-<uuid>","object":"text_completion","created":1234567890,"model":"nano-model","choices":[{"index":0,"text":"<delta>","finish_reason":"length"}]}
+
+     ```
+  3. 尾随统计帧（对齐 vLLM `CompletionStreamResponse` `choices: []` 约定）：
+     ```text
+     data: {"id":"cmpl-<uuid>","object":"text_completion","created":1234567890,"model":"nano-model","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":16,"total_tokens":19}}
+
+     ```
+  4. 流终止符：`data: [DONE]\n\n`。
+- **断连中止**：客户端在 `[DONE]` 前关闭连接时，引擎应感知断连并中止该请求、释放其 KV blocks 与 batch 槽位；`nano_request_total` 记 `status="aborted"`。
 
 ## GET /v1/models
 
@@ -67,7 +91,7 @@
 
 ## 与 OpenAI 协议的差异点（显式声明，非遗漏）
 
-1. **字段子集**：排除 stream/echo/logprobs/stop/n/suffix/logit_bias/best_of/chat——教学契约保持最小；`top_k` 不收（非 OpenAI 字段，是 vllm 扩展）。
+1. **字段子集**：排除 echo/logprobs/stop/n/suffix/logit_bias/best_of/chat——教学契约保持最小；`top_k` 不收（非 OpenAI 字段，是 vllm 扩展）；`stream` 自 v1.3 起支持（仅限 `text/event-stream`，不支持 `stream_options` 开关，固定发尾随 `usage` 帧）。
 2. **max_tokens 上限 256**：nano 尺度保护（OpenAI 无此硬上限）。
 3. **503/422 语义**：OpenAI 未定义 queue 上限语义；此处显式化为 autoscaler 信号。
 4. 其余（字段名、默认值、响应包络、错误体结构、finish_reason 枚举）与 OpenAI/vllm 实现一致。
@@ -78,7 +102,7 @@
 
 | 指标 | 类型 | 标签 | 语义 |
 |---|---|---|---|
-| `nano_request_total` | counter | engine, status | 请求计数（status: ok/error） |
+| `nano_request_total` | counter | engine, status | 请求计数（status: ok/error/aborted） |
 | `nano_request_prompt_tokens` / `nano_request_completion_tokens` | counter | engine | token 吞吐 |
 | `nano_ttft_seconds` | histogram | engine | 首 token 延迟 |
 | `nano_tpot_seconds` | histogram | engine | 每 output token 延迟 |
@@ -110,3 +134,4 @@ C2 属 root 线写域；改本文件 = root 线 Topic（升版本、通知 T3/T4
 | 1 | 2026-10-02 | 初版（T1a DESIGN） |
 | 1.1 | 2026-10-02 | OpenAI 协议审查：temperature 默认 1.0、错误体补 param、404/422/503 显式 code、补 /v1/models 响应 schema、新增差异点声明（root/010） |
 | 1.2 | 2026-10-03 | **sign-off（root/011）**：新增「演进预留」节（H1–H4），其余 schema 零变更 |
+| 1.3 | 2026-11-22 | **流式 SSE 升级（root/029）**：新增可选 `stream: bool = false`、`text/event-stream` 分帧 + 尾随 `usage` + `[DONE]`、断连中止与 `status="aborted"` 语义 |
