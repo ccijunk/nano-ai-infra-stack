@@ -182,3 +182,21 @@ func headerWith(k, v string) http.Header {
 func base64Of(s string) string {
 	return base64.StdEncoding.EncodeToString([]byte(s))
 }
+
+func TestLeastQueueAvoidsHighKVWatermark(t *testing.T) {
+	s, err := Build("least_queue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods := []PodView{
+		{Name: "p1", Addr: "10.0.0.1:8000", Metrics: map[string]float64{QueueDepthMetric: 0, KVUtilMetric: 0.90}},
+		{Name: "p2", Addr: "10.0.0.2:8000", Metrics: map[string]float64{QueueDepthMetric: 2, KVUtilMetric: 0.30}},
+	}
+	chosen, err := s.Route(req(http.Header{}), pods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chosen.Addr != "10.0.0.2:8000" {
+		t.Fatalf("chosen = %s, want 10.0.0.2:8000 (avoid KV watermark >= 0.85)", chosen.Addr)
+	}
+}

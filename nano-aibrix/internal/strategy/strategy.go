@@ -47,6 +47,12 @@ const (
 	HeaderSessionKey = "x-aibrix-session-key"
 
 	QueueDepthMetric = "nano_queue_depth"
+	KVUtilMetric     = "nano_kv_cache_utilization"
+
+	// Issue #35: pods at or above KVWatermark risk preemption recomputation;
+	// least_queue adds KVPenalty so near-cliff pods yield to healthy pods.
+	KVWatermark = 0.85
+	KVPenalty   = 1000.0
 )
 
 var (

@@ -31,19 +31,23 @@ func (*LeastQueue) Route(_ RouteRequest, pods []PodView) (PodView, error) {
 		return PodView{}, ErrNoReadyPod
 	}
 	best := pods[0]
-	bestDepth := queueDepth(best)
+	bestScore := podScore(best)
 	for _, pod := range pods[1:] {
-		d := queueDepth(pod)
-		if d < bestDepth || (d == bestDepth && pod.Addr < best.Addr) {
-			best, bestDepth = pod, d
+		s := podScore(pod)
+		if s < bestScore || (s == bestScore && pod.Addr < best.Addr) {
+			best, bestScore = pod, s
 		}
 	}
 	return best, nil
 }
 
-func queueDepth(p PodView) float64 {
-	if d, ok := p.Metrics[QueueDepthMetric]; ok {
-		return d
+func podScore(p PodView) float64 {
+	d, ok := p.Metrics[QueueDepthMetric]
+	if !ok {
+		return math.Inf(1) // absent gauge = scrape failed/pending: unknown, rank last
 	}
-	return math.Inf(1) // absent gauge = scrape failed/pending: unknown, rank last
+	if kv, ok := p.Metrics[KVUtilMetric]; ok && kv >= KVWatermark {
+		return d + KVPenalty
+	}
+	return d
 }
