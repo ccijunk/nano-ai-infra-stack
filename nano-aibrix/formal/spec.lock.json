@@ -1,0 +1,37 @@
+{
+  "base_dir_name": "formal",
+  "mutants": [
+    "MC_Bug_AutoscalerBlindSpot",
+    "MC_Bug_StaleReset",
+    "MC_Preemption_Probe"
+  ],
+  "properties": [
+    "ActiveStreamGuardSafety",
+    "EventualDrain",
+    "KVAccountingExact",
+    "KVBounded",
+    "NoDispatchToUnready",
+    "NoPreemption",
+    "NoRetryAfterStream",
+    "NoThunderingHerdBeyondDodge",
+    "RetryBudgetRespected",
+    "ScaleOutBreaksSaturation",
+    "SingleOwner"
+  ],
+  "specs": {
+    "ElasticLLMGateway.tla": "63e56484fb0970736d22fc62a321174a814f42ad63f24605a6fef74396cbb347",
+    "MC_Bug_AutoscalerBlindSpot.cfg": "f2c00ac3fd49d8f2db3c0dd287d021d4584608dca0d6e820888ebd5edcd9046a",
+    "MC_Bug_StaleReset.cfg": "22b41db5038945766bc66b0018f32ca84a956a05a9824631d17a5dd5eb2f11fc",
+    "MC_Liveness.cfg": "9ec811649755f6110b8023a825d42ebd01e4409a4fd291bb26eef3b9a16c6bf9",
+    "MC_Preemption_Bounded.cfg": "beb9abc84c4a221cecc82c6f97acfc34a95989e74e273aa9085cca94e9742056",
+    "MC_Preemption_Probe.cfg": "303071a86f76bf1a981a2bcbd1212a98ee291170a28f3f7f982420e70ba724f5",
+    "MC_Safety.cfg": "ac5f3b8ef381347a1e7a69d04179f460e5d6200091ae664a304c8b84d583981c"
+  },
+  "tcbs": [
+    "TCB-01",
+    "TCB-02",
+    "TCB-03",
+    "TCB-04"
+  ],
+  "version": 1
+}
