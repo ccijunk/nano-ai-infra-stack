@@ -1,0 +1,70 @@
+{
+  "backend": "tlc",
+  "pass": true,
+  "runs": [
+    {
+      "actual": "pass",
+      "detail": "ok",
+      "distinct_states": 193812,
+      "expect": "pass",
+      "name": "MC_Safety",
+      "seconds": 3.131,
+      "states": 1001518,
+      "violated": null
+    },
+    {
+      "actual": "pass",
+      "detail": "ok",
+      "distinct_states": 2542,
+      "expect": "pass",
+      "name": "MC_Liveness",
+      "seconds": 1.56,
+      "states": 8642,
+      "violated": null
+    },
+    {
+      "actual": "pass",
+      "detail": "ok",
+      "distinct_states": 76187,
+      "expect": "pass",
+      "name": "MC_Preemption_Bounded",
+      "seconds": 1.954,
+      "states": 383302,
+      "violated": null
+    },
+    {
+      "actual": "fail",
+      "caught": true,
+      "detail": "counterexample reproduced (NoPreemption)",
+      "distinct_states": 9230,
+      "expect": "fail",
+      "name": "MC_Preemption_Probe",
+      "seconds": 1.186,
+      "states": 29554,
+      "violated": "NoPreemption"
+    },
+    {
+      "actual": "fail",
+      "caught": true,
+      "detail": "counterexample reproduced (NoThunderingHerdBeyondDodge)",
+      "distinct_states": 389,
+      "expect": "fail",
+      "name": "MC_Bug_StaleReset",
+      "seconds": 0.847,
+      "states": 912,
+      "violated": "NoThunderingHerdBeyondDodge"
+    },
+    {
+      "actual": "fail",
+      "caught": true,
+      "detail": "counterexample reproduced (EventualDrain and ScaleOutBreaksSaturation)",
+      "distinct_states": 3430,
+      "expect": "fail",
+      "name": "MC_Bug_AutoscalerBlindSpot",
+      "seconds": 1.317,
+      "states": 9562,
+      "violated": "EventualDrain and ScaleOutBreaksSaturation"
+    }
+  ],
+  "spec": "ElasticLLMGateway.tla"
+}
