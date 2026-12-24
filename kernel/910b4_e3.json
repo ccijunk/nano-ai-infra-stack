@@ -1,0 +1,279 @@
+{
+  "meta": {
+    "timestamp": "2026-12-24T08:58:51Z",
+    "device": "npu",
+    "device_name": "Ascend910B4",
+    "bv": 128,
+    "multibuffer": null,
+    "flush_l2_mib": 0,
+    "num_trials": 5,
+    "warmup": 20,
+    "iters": 50,
+    "bench_spec_sha256": "d898d6104cc23af219202937a2e64e039dc253dcfa483228cb45c42b79a61369",
+    "original_sha256": "85b750b555c11d8a7990bf0f38340888e98fad1a58b93ba88e585a712cd0b7ca",
+    "software": {
+      "torch": "2.13.0+cpu",
+      "triton_cache_dir": "/tmp/triton_cache/v0",
+      "torch_npu": "2.13.0.post1+dev20261216",
+      "triton": "3.6.0",
+      "triton_path": "/usr/local/python3.12.13/lib/python3.12/site-packages/triton/__init__.py",
+      "cann_info": "package_name=Ascend-cann-toolkit\nversion=9.3.0.P036\ninnerversion=V100R001C13SPC001B226\ncompatible_version=[V100R001C15],[V100R001C23],[V100R001C10],[V100R001C11],[V100R001C12]\narch=aarch64\nos=linux\npath=/usr/local/Ascend/cann-9.3.0.P036"
+    }
+  },
+  "hw_profile": {
+    "bw_stream_gbs": 614.2758208195404,
+    "peak_bf16_tflops": 234.78636643602144,
+    "ridge_flops_per_byte": 382.21651980828346,
+    "estimated_l2_knee_mib": 96
+  },
+  "hw_before": {
+    "kind": "npu",
+    "device": "npu:0",
+    "name": "Ascend910B4",
+    "npu_smi_rc": 0,
+    "npu_smi_raw": "+------------------------------------------------------------------------------------------------+\n| npu-smi 25.5.1                   Version: 25.5.1                                               |\n+---------------------------+---------------+----------------------------------------------------+\n| NPU   Name                | Health        | Power(W)    Temp(C)           Hugepages-Usage(page)|\n| Chip                      | Bus-Id        | AICore(%)   Memory-Usage(MB)  HBM-Usage(MB)        |\n+===========================+===============+====================================================+\n| 5     910B4               | OK            | 93.6        40                0    / 0             |\n| 0                         | 0000:41:00.0  | 0           0    / 0          2972 / 32768         |\n+===========================+===============+====================================================+\n+---------------------------+---------------+----------------------------------------------------+\n| NPU     Chip              | Process id    | Process name             | Process memory(MB)      |\n+===========================+===============+====================================================+\n| 5       0                 | 2436          | python3                  | 105                     |\n+===========================+===============+====================================================+\n",
+    "mem_info": {
+      "free_mib": 29795.62890625,
+      "used_mib": 400.37109375,
+      "total_mib": 30196.0
+    }
+  },
+  "e3": {
+    "main_bh32": [
+      {
+        "bh": 32,
+        "t": 32768,
+        "sync_full_ws_gib": 0.84375,
+        "async_ring_ws_mib": 27.0,
+        "sync_full": {
+          "status": "OK",
+          "ms": 100.05384063720703,
+          "tok_per_s": 327503.66993722937,
+          "alloc_mib": 15972.0068359375,
+          "reserved_mib": 15982.0,
+          "phys_used_mib": 16400.65234375
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 103.71337890625,
+          "tok_per_s": 315947.66601539514,
+          "alloc_mib": 1527.0068359375,
+          "reserved_mib": 1642.0,
+          "phys_used_mib": 2060.7890625
+        }
+      },
+      {
+        "bh": 32,
+        "t": 65536,
+        "sync_full_ws_gib": 1.6875,
+        "async_ring_ws_mib": 27.0,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 27.00 GiB (NPU 0; 29.49 GiB total capacity; 4.19 GiB already allocated; 4.19 GiB current active; 24.88 GiB free; 4.20 GiB reserved in total by PyTorch).If reserved"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 206.72398376464844,
+          "tok_per_s": 317021.7543534357,
+          "alloc_mib": 2809.0068359375,
+          "reserved_mib": 2822.0,
+          "phys_used_mib": 3235.8671875
+        }
+      },
+      {
+        "bh": 32,
+        "t": 131072,
+        "sync_full_ws_gib": 3.375,
+        "async_ring_ws_mib": 27.0,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 54.00 GiB (NPU 0; 29.49 GiB total capacity; 8.38 GiB already allocated; 8.38 GiB current active; 20.69 GiB free; 8.40 GiB reserved in total by PyTorch).If reserved"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 413.14398193359375,
+          "tok_per_s": 317255.0145509991,
+          "alloc_mib": 5373.0068359375,
+          "reserved_mib": 5402.0,
+          "phys_used_mib": 5815.95703125
+        }
+      },
+      {
+        "bh": 32,
+        "t": 262144,
+        "sync_full_ws_gib": 6.75,
+        "async_ring_ws_mib": 27.0,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 108.00 GiB (NPU 0; 29.49 GiB total capacity; 16.77 GiB already allocated; 16.77 GiB current active; 12.31 GiB free; 16.78 GiB reserved in total by PyTorch).If rese"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 824.1747436523438,
+          "tok_per_s": 318068.47033228003,
+          "alloc_mib": 10501.0068359375,
+          "reserved_mib": 10522.0,
+          "phys_used_mib": 10940.10546875
+        }
+      },
+      {
+        "bh": 32,
+        "t": 393216,
+        "sync_full_ws_gib": 10.125,
+        "async_ring_ws_mib": 27.0,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 162.00 GiB (NPU 0; 29.49 GiB total capacity; 25.15 GiB already allocated; 25.15 GiB current active; 3.91 GiB free; 25.16 GiB reserved in total by PyTorch).If reser"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 1242.4638671875,
+          "tok_per_s": 316480.83327372913,
+          "alloc_mib": 20267.40234375,
+          "reserved_mib": 20302.0,
+          "phys_used_mib": 20719.76171875
+        }
+      },
+      {
+        "bh": 32,
+        "t": 458752,
+        "sync_full_ws_gib": 11.8125,
+        "async_ring_ws_mib": 27.0,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 450.00 MiB (NPU 0; 29.49 GiB total capacity; 28.90 GiB already allocated; 28.90 GiB current active; 163.86 MiB free; 28.91 GiB reserved in total by PyTorch).If res"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 1444.4102783203125,
+          "tok_per_s": 317605.0509232579,
+          "alloc_mib": 29683.43310546875,
+          "reserved_mib": 29702.0,
+          "phys_used_mib": 18637.61328125
+        }
+      },
+      {
+        "bh": 32,
+        "t": 524288,
+        "sync_full_ws_gib": 13.5,
+        "async_ring_ws_mib": 27.0,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 4.00 GiB (NPU 0; 29.49 GiB total capacity; 28.03 GiB already allocated; 28.03 GiB current active; 1.02 GiB free; 28.05 GiB reserved in total by PyTorch).If reserve"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 1647.3336181640625,
+          "tok_per_s": 318264.6151447537,
+          "alloc_mib": 29601.796875,
+          "reserved_mib": 29622.0,
+          "phys_used_mib": 21198.15234375
+        }
+      },
+      {
+        "bh": 32,
+        "t": 655360,
+        "sync_full_ws_gib": 16.875,
+        "async_ring_ws_mib": 27.0,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 5.00 GiB (NPU 0; 29.49 GiB total capacity; 25.04 GiB already allocated; 25.04 GiB current active; 4.01 GiB free; 25.06 GiB reserved in total by PyTorch).If reserve"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 2056.873046875,
+          "tok_per_s": 318619.5672094037,
+          "alloc_mib": 29649.6494140625,
+          "reserved_mib": 29682.0,
+          "phys_used_mib": 26317.69921875
+        }
+      },
+      {
+        "bh": 32,
+        "t": 720896,
+        "sync_full_ws_gib": 18.5625,
+        "async_ring_ws_mib": 27.0,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 5.50 GiB (NPU 0; 29.49 GiB total capacity; 27.54 GiB already allocated; 27.54 GiB current active; 1.52 GiB free; 27.56 GiB reserved in total by PyTorch).If reserve"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 3240.445556640625,
+          "tok_per_s": 222468.17216930934,
+          "alloc_mib": 29563.1376953125,
+          "reserved_mib": 29582.0,
+          "phys_used_mib": 28891.27734375
+        }
+      }
+    ],
+    "lane_1m_bh16": [
+      {
+        "bh": 16,
+        "t": 524288,
+        "sync_full_ws_gib": 6.75,
+        "async_ring_ws_mib": 13.5,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 108.00 GiB (NPU 0; 29.49 GiB total capacity; 16.77 GiB already allocated; 16.77 GiB current active; 12.30 GiB free; 16.78 GiB reserved in total by PyTorch).If rese"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 839.0012817382812,
+          "tok_per_s": 624895.3504740257,
+          "alloc_mib": 10378.5068359375,
+          "reserved_mib": 10402.0,
+          "phys_used_mib": 10819.97265625
+        }
+      },
+      {
+        "bh": 16,
+        "t": 786432,
+        "sync_full_ws_gib": 10.125,
+        "async_ring_ws_mib": 13.5,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 162.00 GiB (NPU 0; 29.49 GiB total capacity; 25.15 GiB already allocated; 25.15 GiB current active; 3.91 GiB free; 25.16 GiB reserved in total by PyTorch).If reser"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 1256.8572998046875,
+          "tok_per_s": 625713.0384827375,
+          "alloc_mib": 19261.4150390625,
+          "reserved_mib": 19302.0,
+          "phys_used_mib": 19719.53125
+        }
+      },
+      {
+        "bh": 16,
+        "t": 1048576,
+        "sync_full_ws_gib": 13.5,
+        "async_ring_ws_mib": 13.5,
+        "sync_full": {
+          "status": "OOM",
+          "error": "NPU out of memory. Tried to allocate 4.00 GiB (NPU 0; 29.49 GiB total capacity; 28.03 GiB already allocated; 28.03 GiB current active; 1.02 GiB free; 28.05 GiB reserved in total by PyTorch).If reserve"
+        },
+        "async_ring": {
+          "status": "OK",
+          "ms": 1804.044677734375,
+          "tok_per_s": 581236.1594707639,
+          "alloc_mib": 29695.337890625,
+          "reserved_mib": 29722.0,
+          "phys_used_mib": 21080.06640625
+        }
+      }
+    ]
+  },
+  "hw_after": {
+    "kind": "npu",
+    "device": "npu:0",
+    "name": "Ascend910B4",
+    "npu_smi_rc": 0,
+    "npu_smi_raw": "+------------------------------------------------------------------------------------------------+\n| npu-smi 25.5.1                   Version: 25.5.1                                               |\n+---------------------------+---------------+----------------------------------------------------+\n| NPU   Name                | Health        | Power(W)    Temp(C)           Hugepages-Usage(page)|\n| Chip                      | Bus-Id        | AICore(%)   Memory-Usage(MB)  HBM-Usage(MB)        |\n+===========================+===============+====================================================+\n| 5     910B4               | OK            | 89.0        40                0    / 0             |\n| 0                         | 0000:41:00.0  | 0           0    / 0          2989 / 32768         |\n+===========================+===============+====================================================+\n+---------------------------+---------------+----------------------------------------------------+\n| NPU     Chip              | Process id    | Process name             | Process memory(MB)      |\n+===========================+===============+====================================================+\n| 5       0                 | 2436          | python3                  | 127                     |\n+===========================+===============+====================================================+\n",
+    "mem_info": {
+      "free_mib": 29778.34765625,
+      "used_mib": 417.65234375,
+      "total_mib": 30196.0
+    }
+  }
+}
