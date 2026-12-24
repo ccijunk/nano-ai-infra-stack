@@ -1,0 +1,45 @@
+{
+  "ok": true,
+  "csv_files": [
+    "/workspace/results/msprof_v2/PROF_000001_20261224123235648_00005057ERPEGPJM/mindstudio_profiler_output/op_summary_20261224123244.csv"
+  ],
+  "k1_count": 192,
+  "k2_count": 192,
+  "k1_streams": [
+    "45"
+  ],
+  "k2_streams": [
+    "47"
+  ],
+  "distinct_streams_no_aliasing": true,
+  "k1_total_us": 94628.0,
+  "k2_total_us": 93043.75,
+  "overlap_us": 62947.0,
+  "overlap_pct_of_k1": 66.52048019613646,
+  "unexpected_aclnn_count": 0,
+  "g2_dispatch_ok": true,
+  "k1_avg": {
+    "task_types": [
+      "MIX_AIC"
+    ],
+    "dur_us": 492.851625,
+    "wait_us": 2195.9885520833336,
+    "aic_mac_ratio": 0.03871875,
+    "aiv_vec_ratio": 0.108375,
+    "aic_mte2_ratio": 0.15380729166666665,
+    "aiv_mte2_ratio": 0.43495833333333334,
+    "aic_fixpipe_ratio": 0.11311458333333334
+  },
+  "k2_avg": {
+    "task_types": [
+      "MIX_AIC"
+    ],
+    "dur_us": 484.59628125,
+    "wait_us": 103.97610937500001,
+    "aic_mac_ratio": 0.029479166666666667,
+    "aiv_vec_ratio": 0.10415104166666667,
+    "aic_mte2_ratio": 0.23770833333333333,
+    "aiv_mte2_ratio": 0.16669270833333336,
+    "aic_fixpipe_ratio": 0.155140625
+  }
+}

@@ -1,0 +1,180 @@
+{
+  "hardware_before": {
+    "kind": "npu",
+    "device": "npu:0",
+    "name": "Ascend910B4",
+    "npu_smi_rc": 0,
+    "npu_smi_raw": "+------------------------------------------------------------------------------------------------+\n| npu-smi 25.5.1                   Version: 25.5.1                                               |\n+---------------------------+---------------+----------------------------------------------------+\n| NPU   Name                | Health        | Power(W)    Temp(C)           Hugepages-Usage(page)|\n| Chip                      | Bus-Id        | AICore(%)   Memory-Usage(MB)  HBM-Usage(MB)        |\n+===========================+===============+====================================================+\n| 5     910B4               | OK            | 93.5        40                0    / 0             |\n| 0                         | 0000:41:00.0  | 0           0    / 0          2966 / 32768         |\n+===========================+===============+====================================================+\n+---------------------------+---------------+----------------------------------------------------+\n| NPU     Chip              | Process id    | Process name             | Process memory(MB)      |\n+===========================+===============+====================================================+\n| 5       0                 | 117           | python3                  | 105                     |\n+===========================+===============+====================================================+\n",
+    "mem_info": {
+      "free_mib": 29801.4765625,
+      "used_mib": 394.5234375,
+      "total_mib": 30196.0
+    }
+  },
+  "hardware_after": {
+    "kind": "npu",
+    "device": "npu:0",
+    "name": "Ascend910B4",
+    "npu_smi_rc": 0,
+    "npu_smi_raw": "+------------------------------------------------------------------------------------------------+\n| npu-smi 25.5.1                   Version: 25.5.1                                               |\n+---------------------------+---------------+----------------------------------------------------+\n| NPU   Name                | Health        | Power(W)    Temp(C)           Hugepages-Usage(page)|\n| Chip                      | Bus-Id        | AICore(%)   Memory-Usage(MB)  HBM-Usage(MB)        |\n+===========================+===============+====================================================+\n| 5     910B4               | OK            | 96.9        40                0    / 0             |\n| 0                         | 0000:41:00.0  | 0           0    / 0          2994 / 32768         |\n+===========================+===============+====================================================+\n+---------------------------+---------------+----------------------------------------------------+\n| NPU     Chip              | Process id    | Process name             | Process memory(MB)      |\n+===========================+===============+====================================================+\n| 5       0                 | 117           | python3                  | 133                     |\n+===========================+===============+====================================================+\n",
+    "mem_info": {
+      "free_mib": 29773.578125,
+      "used_mib": 422.421875,
+      "total_mib": 30196.0
+    }
+  },
+  "software": {
+    "torch": "2.13.0+cpu",
+    "triton_cache_dir": "/tmp/triton_cache/probe",
+    "torch_npu": "2.13.0.post1+dev20261216",
+    "triton": "3.6.0",
+    "triton_path": "/usr/local/python3.12.13/lib/python3.12/site-packages/triton/__init__.py",
+    "cann_info": "package_name=Ascend-cann-toolkit\nversion=9.3.0.P036\ninnerversion=V100R001C13SPC001B226\ncompatible_version=[V100R001C15],[V100R001C23],[V100R001C10],[V100R001C11],[V100R001C12]\narch=aarch64\nos=linux\npath=/usr/local/Ascend/cann-9.3.0.P036"
+  },
+  "msprof": {
+    "available": true,
+    "has_application_flag": true,
+    "has_aic_metrics_flag": true
+  },
+  "hbm": {
+    "tensor_mib": 512,
+    "bw_copy_gbs": 638.4062392138252,
+    "bw_copy_stats": {
+      "median_ms": 1.68190997838974,
+      "mean_ms": 1.6832859953244528,
+      "std_ms": 0.0037813944519748963,
+      "min_ms": 1.679479956626892,
+      "p10_ms": 1.6806600093841553,
+      "p90_ms": 1.6897599697113037,
+      "cv_pct": 0.22464361151213844,
+      "spread_pct": 0.5410491907456745,
+      "inner": 1,
+      "noisy": false
+    },
+    "bw_triad_gbs": 614.2758208195404,
+    "bw_triad_stats": {
+      "median_ms": 2.6219699382781982,
+      "mean_ms": 2.6226813157399493,
+      "std_ms": 0.004460987851579475,
+      "min_ms": 2.6147398948669434,
+      "p10_ms": 2.6179399490356445,
+      "p90_ms": 2.6308200359344482,
+      "cv_pct": 0.17009263858353585,
+      "spread_pct": 0.4912370165182686,
+      "inner": 1,
+      "noisy": false
+    }
+  },
+  "gemm": {
+    "dim": 8192,
+    "peak_bf16_tflops": 234.78636643602144,
+    "stats": {
+      "median_ms": 4.683030128479004,
+      "mean_ms": 4.685942681630452,
+      "std_ms": 0.017551759277971347,
+      "min_ms": 4.672560214996338,
+      "p10_ms": 4.677159786224365,
+      "p90_ms": 4.686679840087891,
+      "cv_pct": 0.37456197120755846,
+      "spread_pct": 0.20328833260394585,
+      "inner": 1,
+      "noisy": false
+    },
+    "cooldown_s": 15.0,
+    "post_gemm_hw": {
+      "temps_c": null,
+      "powers_w": null,
+      "mem_info": {
+        "free_mib": 29789.08203125,
+        "used_mib": 406.91796875,
+        "total_mib": 30196.0
+      }
+    }
+  },
+  "empirical_roofline": {
+    "bw_stream_gbs": 614.2758208195404,
+    "peak_bf16_tflops": 234.78636643602144,
+    "ridge_flops_per_byte": 382.21651980828346,
+    "estimated_l2_knee_mib": 96
+  },
+  "l2_sweep": {
+    "rows": [
+      {
+        "tensor_mib": 4,
+        "working_set_mib": 8,
+        "median_ms": 0.029572726650671524,
+        "bw_gbs": 283.6602826344224
+      },
+      {
+        "tensor_mib": 8,
+        "working_set_mib": 16,
+        "median_ms": 0.030031000077724457,
+        "bw_gbs": 558.6632465311911
+      },
+      {
+        "tensor_mib": 16,
+        "working_set_mib": 32,
+        "median_ms": 0.029665455222129822,
+        "bw_gbs": 1131.0944581416395
+      },
+      {
+        "tensor_mib": 24,
+        "working_set_mib": 48,
+        "median_ms": 0.029082727703181183,
+        "bw_gbs": 1730.6371160809144
+      },
+      {
+        "tensor_mib": 32,
+        "working_set_mib": 64,
+        "median_ms": 0.02969908985224637,
+        "bw_gbs": 2259.6269560403393
+      },
+      {
+        "tensor_mib": 48,
+        "working_set_mib": 96,
+        "median_ms": 0.034339999610727485,
+        "bw_gbs": 2931.371495081606
+      },
+      {
+        "tensor_mib": 64,
+        "working_set_mib": 128,
+        "median_ms": 0.2228060007095337,
+        "bw_gbs": 602.3972764314193
+      },
+      {
+        "tensor_mib": 96,
+        "working_set_mib": 192,
+        "median_ms": 0.32996666431427,
+        "bw_gbs": 610.1422166945039
+      },
+      {
+        "tensor_mib": 128,
+        "working_set_mib": 256,
+        "median_ms": 0.43870999415715534,
+        "bw_gbs": 611.8744947119684
+      },
+      {
+        "tensor_mib": 192,
+        "working_set_mib": 384,
+        "median_ms": 0.6468200087547302,
+        "bw_gbs": 622.5119485329393
+      },
+      {
+        "tensor_mib": 256,
+        "working_set_mib": 512,
+        "median_ms": 0.8598049879074097,
+        "bw_gbs": 624.4100924636813
+      }
+    ],
+    "tail_bw_gbs": 624.4100924636813,
+    "estimated_l2_knee_mib": 96
+  },
+  "dispatch": {
+    "pipelined_launch_us": 18.4276889776811,
+    "dual_stream_event_rtt_us": 204.8414055025205,
+    "graph_replay": {
+      "supported": true,
+      "amortized_us_per_op": 1.05298338457942
+    }
+  }
+}
