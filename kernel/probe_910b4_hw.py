@@ -38,6 +38,39 @@ def check_msprof_cli() -> dict[str, object]:
         return {"available": False, "error": str(exc)}
 
 
+def check_ncu_cli() -> dict[str, object]:
+    """Probe Nsight Compute (ncu) binary and hardware PMU counter permission (Colab ERR_NVGPUCTRPERM)."""
+    try:
+        ver = subprocess.run(["ncu", "--version"], capture_output=True, text=True, timeout=10)
+        if ver.returncode != 0:
+            return {"ncu_available": False, "ncu_err": ver.stderr.strip()[:200]}
+        probe = subprocess.run(
+            [
+                "ncu",
+                "--metrics",
+                "launch__registers_per_thread",
+                "--launch-count",
+                "1",
+                sys.executable,
+                "-c",
+                "import torch; x=torch.ones(1024, device='cuda'); y=x+1; torch.cuda.synchronize()",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        combined = probe.stdout + "\n" + probe.stderr
+        perm_denied = "ERR_NVGPUCTRPERM" in combined or "permission" in combined.lower()
+        ok = probe.returncode == 0 and not perm_denied and "launch__registers_per_thread" in combined
+        return {
+            "ncu_available": bool(ok),
+            "ncu_version": ver.stdout.strip().splitlines()[-1] if ver.stdout.strip() else "",
+            "ncu_err": "" if ok else combined.strip()[-240:],
+        }
+    except Exception as exc:
+        return {"ncu_available": False, "ncu_err": str(exc)}
+
+
 def bench_hbm_bandwidth(be: DeviceBackend, size_mib: int = 512, iters: int = 30) -> dict[str, object]:
     n_elems = (size_mib * 1024 * 1024) // 4  # FP32 elements
     x = torch.ones((n_elems,), dtype=torch.float32, device=be.device)
@@ -84,7 +117,10 @@ def bench_bf16_gemm(
         "peak_bf16_tflops": tflops,
         "stats": st,
         "cooldown_s": cooldown_s,
-        "post_gemm_hw": {k: post_snap.get(k) for k in ("temps_c", "powers_w", "mem_info")},
+        "post_gemm_hw": {
+            k: post_snap.get(k)
+            for k in ("temps_c", "powers_w", "power_limit_w", "clocks_sm_mhz", "throttle_reasons", "mem_info")
+        },
     }
 
 
@@ -206,11 +242,20 @@ def main() -> int:
     print(f"=== Step 0 Hardware Roofline Probe ({be.kind}: {be.device_name()}) ===")
     hw_before = be.hw_snapshot()
     sw = get_software_versions()
-    msprof_info = check_msprof_cli()
+    try:
+        import fla
+
+        sw["fla"] = getattr(fla, "__version__", "installed")
+    except Exception:
+        sw["fla"] = "not_installed"
+    profiler_probe = check_msprof_cli() if be.kind == "npu" else check_ncu_cli()
 
     iters = 10 if args.quick else 30
     cooldown = 2.0 if args.quick else args.cooldown
-    sizes_mib = [4, 8, 16, 32, 64, 128, 256] if args.quick else [4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256]
+    if be.kind == "cuda":
+        sizes_mib = [2, 4, 8, 16, 24, 32, 48, 64] if args.quick else [2, 4, 8, 16, 24, 32, 48, 64, 96]
+    else:
+        sizes_mib = [4, 8, 16, 32, 64, 128, 256] if args.quick else [4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256]
 
     hbm = bench_hbm_bandwidth(be, size_mib=256 if args.quick else 512, iters=iters)
     print(f"  HBM BW_copy  = {hbm['bw_copy_gbs']:.1f} GB/s")
@@ -235,7 +280,8 @@ def main() -> int:
         "hardware_before": hw_before,
         "hardware_after": hw_after,
         "software": sw,
-        "msprof": msprof_info,
+        "msprof": profiler_probe if be.kind == "npu" else {"available": False},
+        "ncu": profiler_probe if be.kind == "cuda" else {"ncu_available": False},
         "hbm": hbm,
         "gemm": gemm,
         "empirical_roofline": {
@@ -262,7 +308,8 @@ def main() -> int:
                 "peak_bf16_tflops": round(gemm["peak_bf16_tflops"], 2),
                 "i_ridge": round(i_ridge, 2),
                 "l2_knee_mib": l2["estimated_l2_knee_mib"],
-                "msprof_ok": bool(msprof_info.get("available")),
+                "msprof_ok": bool(profiler_probe.get("available")) if be.kind == "npu" else False,
+                "ncu_available": bool(profiler_probe.get("ncu_available")) if be.kind == "cuda" else False,
                 "pass": True,
             }
         )
