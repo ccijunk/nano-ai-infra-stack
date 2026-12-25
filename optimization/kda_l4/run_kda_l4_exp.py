@@ -497,6 +497,9 @@ def run_e3_single_point(be: DeviceBackend, bh: int, t_len: int, w_tiles: int, mo
         msg = str(exc).lower()
         st = "OOM" if ("out of memory" in msg or "oom" in msg) else f"ERR:{msg[:32]}"
         return {"status": st, "error": str(exc)[:200]}
+    finally:
+        gc.collect()
+        be.empty_cache()
 
 
 def run_e3(be: DeviceBackend, *, w_tiles: int, bv: int) -> dict[str, list[dict[str, Any]]]:
@@ -521,7 +524,13 @@ def run_e3(be: DeviceBackend, *, w_tiles: int, bv: int) -> dict[str, list[dict[s
 
             def run_mode(mode: str) -> dict[str, Any]:
                 if not use_subproc:
-                    return run_e3_single_point(be, bh, t_len, w_tiles, mode, bv)
+                    res = run_e3_single_point(be, bh, t_len, w_tiles, mode, bv)
+                    gc.collect()
+                    be.empty_cache()
+                    return res
+                # Release all cached parent allocator blocks before spawning isolated child
+                gc.collect()
+                be.empty_cache()
                 env = dict(os.environ)
                 env.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
                 proc = subprocess.run(
@@ -662,19 +671,30 @@ def run_e4(
 
         fns: dict[str, Any] = {
             "ours_ar_a1": ours_ar_a1,
-            "ours_sf_a1": ours_sf_a1,
             "ours_ar_prealloc": lambda: run_async_ring(
                 be, q, k, v, g, beta, out_pre, st_pre, ws_pre, w_tiles, side, events, bv=bv
             ),
             "ours_ar_b": ours_ar_b,
-            "pytorch_chunk64_a1": lambda: pytorch_chunked_kda_bh(q, k, v, g, beta, chunk_size=64),
         }
+        # Avoid holding an extra 3.4+ GiB SyncFull WS buffer alongside 10+ GiB fla peak at T>=128K on 22.03 GiB L4
+        if t_len < 131072:
+            fns["ours_sf_a1"] = ours_sf_a1
         if fla_fn is not None:
             fns["fla_a1_b"] = lambda: fla_fn(
                 q_bthd, k_bthd, v_bthd, g_bthd, b_bth, scale=1.0, output_final_state=True, use_qk_l2norm_in_kernel=False
             )
 
         paired = be.bench_paired(fns, num_trials=num_trials, warmup=warmup, iters=iters)
+
+        # Measure slow PyTorch chunk64 reference separately (1 warmup + 3 iters) on T <= 32768
+        # so it never stalls 70x paired loops or triggers OOM/Colab disconnects at 128K.
+        if t_len <= 32768:
+            st_pt = be.bench_single(
+                lambda: pytorch_chunked_kda_bh(q, k, v, g, beta, chunk_size=64),
+                warmup=1,
+                iters=3,
+            )
+            paired["pytorch_chunk64_a1"] = {k: v for k, v in st_pt.items() if k != "samples_ms"}
 
         # Scope A2: CUPTI pure GPU kernel-time sum
         a2_ar = cupti_kernel_sum_ms(fns["ours_ar_prealloc"])
@@ -684,27 +704,33 @@ def run_e4(
         del out_pre, st_pre, ws_pre
         be.empty_cache()
 
-        def mem_probe(target: str) -> dict[str, float]:
+        def mem_probe(target: str) -> dict[str, Any]:
             gc.collect()
             be.empty_cache()
             base_mib = float(be.mod.memory_allocated(be.device)) / (1024.0 * 1024.0)
             be.reset_peak_memory_stats()
-            if target == "fla" and fla_fn is not None:
-                _ = fla_fn(
-                    q_bthd, k_bthd, v_bthd, g_bthd, b_bth, scale=1.0, output_final_state=True, use_qk_l2norm_in_kernel=False
-                )
-            elif target == "ar_b":
-                _ = ours_ar_b()
-            elif target == "sf_a1":
-                _ = ours_sf_a1()
-            be.synchronize()
-            tot_mib = be.max_memory_allocated_mib()
-            return {
-                "inc_alloc_mib": max(0.0, tot_mib - base_mib),
-                "total_alloc_mib": tot_mib,
-                "reserved_mib": be.max_memory_reserved_mib(),
-                "phys_used_mib": be.mem_get_info_mib()["used_mib"],
-            }
+            try:
+                if target == "fla" and fla_fn is not None:
+                    _ = fla_fn(
+                        q_bthd, k_bthd, v_bthd, g_bthd, b_bth, scale=1.0, output_final_state=True, use_qk_l2norm_in_kernel=False
+                    )
+                elif target == "ar_b":
+                    _ = ours_ar_b()
+                elif target == "sf_a1":
+                    _ = ours_sf_a1()
+                be.synchronize()
+                tot_mib = be.max_memory_allocated_mib()
+                return {
+                    "inc_alloc_mib": max(0.0, tot_mib - base_mib),
+                    "total_alloc_mib": tot_mib,
+                    "reserved_mib": be.max_memory_reserved_mib(),
+                    "phys_used_mib": be.mem_get_info_mib()["used_mib"],
+                }
+            except Exception as exc:
+                return {"inc_alloc_mib": -1.0, "oom": True, "error": str(exc)[:160]}
+            finally:
+                gc.collect()
+                be.empty_cache()
 
         mem_ar = mem_probe("ar_b")
         mem_sf = mem_probe("sf_a1")
