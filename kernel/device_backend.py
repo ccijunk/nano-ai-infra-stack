@@ -133,15 +133,38 @@ class DeviceBackend:
                 out = subprocess.run(
                     [
                         "nvidia-smi",
-                        "--query-gpu=name,temperature.gpu,power.draw,clocks.sm,clocks.mem",
-                        "--format=csv,noheader",
+                        "--query-gpu=name,temperature.gpu,power.draw,power.limit,clocks.sm,clocks.mem,clocks_throttle_reasons.active",
+                        "--format=csv,noheader,nounits",
                     ],
                     capture_output=True,
                     text=True,
                     timeout=10,
                     check=False,
                 )
-                snap["nvidia_smi_raw"] = out.stdout.strip()
+                raw = out.stdout.strip()
+                snap["nvidia_smi_raw"] = raw
+                if raw:
+                    parts = [p.strip() for p in raw.splitlines()[0].split(",")]
+                    if len(parts) >= 7:
+                        snap["gpu_name"] = parts[0]
+                        try:
+                            snap["temps_c"] = [int(float(parts[1]))]
+                        except ValueError:
+                            pass
+                        try:
+                            snap["powers_w"] = [float(parts[2])]
+                        except ValueError:
+                            pass
+                        try:
+                            snap["power_limit_w"] = float(parts[3])
+                        except ValueError:
+                            pass
+                        try:
+                            snap["clocks_sm_mhz"] = int(float(parts[4]))
+                            snap["clocks_mem_mhz"] = int(float(parts[5]))
+                        except ValueError:
+                            pass
+                        snap["throttle_reasons"] = parts[6]
             except Exception as exc:
                 snap["nvidia_smi_err"] = str(exc)
         snap["mem_info"] = self.mem_get_info_mib()
@@ -204,6 +227,7 @@ class DeviceBackend:
             "spread_pct": spread_pct,
             "inner": inner,
             "noisy": spread_pct > 5.0,
+            "samples_ms": samples_ms,
         }
 
     def bench_paired(
@@ -215,7 +239,7 @@ class DeviceBackend:
         iters: int = 50,
         flush_bytes: int = 0,
     ) -> dict[str, dict[str, Any]]:
-        """Interleaved paired A/B(/C) timing across num_trials alternating orders."""
+        """Interleaved paired A/B(/C) timing across num_trials alternating orders (pooled p10/p90)."""
         flush_buf = (
             torch.empty((flush_bytes // 4,), dtype=torch.int32, device=self.device)
             if flush_bytes > 0
@@ -229,6 +253,7 @@ class DeviceBackend:
         self.synchronize()
 
         per_trial_meds: dict[str, list[float]] = {k: [] for k in names}
+        pooled_samples: dict[str, list[float]] = {k: [] for k in names}
         all_stats: dict[str, list[dict[str, Any]]] = {k: [] for k in names}
         iters_per_trial = max(10, iters // num_trials)
 
@@ -242,6 +267,7 @@ class DeviceBackend:
                     flush_buf=flush_buf,
                 )
                 per_trial_meds[name].append(st["median_ms"])
+                pooled_samples[name].extend(st["samples_ms"])
                 all_stats[name].append(st)
 
         del flush_buf
@@ -249,19 +275,23 @@ class DeviceBackend:
 
         summary: dict[str, dict[str, Any]] = {}
         for name in names:
+            pooled = sorted(pooled_samples[name])
+            n_p = len(pooled)
             meds = sorted(per_trial_meds[name])
-            med = statistics.median(meds)
-            mean = statistics.fmean(meds)
-            std = statistics.stdev(meds) if len(meds) > 1 else 0.0
-            p10 = min(s["p10_ms"] for s in all_stats[name])
-            p90 = max(s["p90_ms"] for s in all_stats[name])
+            med = statistics.median(pooled)
+            mean = statistics.fmean(pooled)
+            std = statistics.stdev(pooled) if n_p > 1 else 0.0
+            p10 = pooled[max(0, int(0.10 * (n_p - 1)))]
+            p90 = pooled[min(n_p - 1, int(0.90 * (n_p - 1)))]
             spread_pct = ((p90 - p10) / med * 100.0) if med > 0 else 0.0
-            cv_pct = (std / mean * 100.0) if mean > 0 else 0.0
+            trial_mean = statistics.fmean(meds)
+            trial_std = statistics.stdev(meds) if len(meds) > 1 else 0.0
+            cv_pct = (trial_std / trial_mean * 100.0) if trial_mean > 0 else 0.0
             summary[name] = {
                 "median_ms": med,
                 "mean_ms": mean,
                 "std_ms": std,
-                "min_ms": min(s["min_ms"] for s in all_stats[name]),
+                "min_ms": pooled[0],
                 "p10_ms": p10,
                 "p90_ms": p90,
                 "cv_pct": cv_pct,
@@ -271,6 +301,36 @@ class DeviceBackend:
                 "noisy": spread_pct > 5.0,
             }
         return summary
+
+
+def inspect_triton_compiled(compiled: Any) -> dict[str, Any]:
+    """Defensively extract Triton 3.x register/SMEM/spill counts + ground-truth PTX local ops."""
+    meta = getattr(compiled, "metadata", None)
+    n_regs = getattr(compiled, "n_regs", None)
+    if n_regs is None and meta is not None:
+        n_regs = getattr(meta, "n_regs", None)
+    n_spills = getattr(compiled, "n_spills", None)
+    if n_spills is None and meta is not None:
+        n_spills = getattr(meta, "n_spills", None)
+    shared = getattr(meta, "shared", None) if meta is not None else None
+    if shared is None:
+        shared = getattr(compiled, "shared", None)
+    ptx = ""
+    asm = getattr(compiled, "asm", None)
+    if isinstance(asm, dict):
+        ptx = str(asm.get("ptx", "") or "")
+    local_decl = len(re.findall(r"\.local\b", ptx))
+    ld_local = len(re.findall(r"\bld\.local\b", ptx))
+    st_local = len(re.findall(r"\bst\.local\b", ptx))
+    return {
+        "n_regs": int(n_regs) if n_regs is not None else None,
+        "n_spills": int(n_spills) if n_spills is not None else None,
+        "shared_bytes": int(shared) if shared is not None else None,
+        "ptx_local_decl": local_decl,
+        "ptx_ld_local": ld_local,
+        "ptx_st_local": st_local,
+        "ptx_local_ops": ld_local + st_local,
+    }
 
 
 def get_software_versions() -> dict[str, str]:
